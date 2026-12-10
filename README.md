@@ -58,26 +58,33 @@ Build-only targets force `start-cli s9pk pack` to `-H http://localhost` so CI do
 Notes:
 
 - The Diction gateway is built from the pinned source submodule (currently
-  [v13.0](https://github.com/omachala/diction/releases/tag/v13.0)) instead of the amd64-only upstream
+  [v16.1](https://github.com/omachala/diction/releases/tag/v16.1)) instead of the amd64-only upstream
   container image, so the StartOS package can publish both x86_64 and aarch64 artifacts.
-- Gateway v13 fails the `/v1/text/*` routes closed: with `AUTH_ENABLED` unset it answers
+- The gateway fails the `/v1/text/*` routes closed: with `AUTH_ENABLED` unset it answers
   `403 text_routes_closed` unless `TEXT_ROUTES_OPEN` is set. [main.ts](./startos/main.ts) sets it only
   alongside a configured AI-cleanup LLM, because the gateway registers those routes solely when one is
   set. Transcription (`/v1/audio/*`) is unaffected by that guard.
-- Gateway pairing (v13, QR + key rotation) defaults to `optional`, so keyless requests from the Diction
-  app are still accepted. Its keystore defaults to `/data/gateway-keys.json`; the gateway subcontainer
-  mounts no volume, so the store is skipped with a startup warning and pairing stays off, which is the
-  pre-v13 behaviour.
+- Gateway pairing (QR + key rotation) defaults to `optional`, so keyless requests from the Diction app
+  are still accepted. The gateway runs as root and writes its key to `/data/gateway-keys.json`; the
+  gateway subcontainer mounts no volume, so that key lives on the container's ephemeral filesystem and
+  is regenerated on every restart. Do not switch to `DICTION_GATEWAY_AUTH=required` without first
+  mounting a volume for the key, or paired devices will be rejected after each restart.
+- Since v16 the gateway checks the `Origin` of WebSocket upgrades on `/v1/audio/stream`. Requests with
+  no `Origin` (the Diction apps) or a same-host `Origin` are accepted; any other browser origin gets 403
+  unless listed in `DICTION_WS_ALLOWED_ORIGINS`. This package's web recorder talks to the shim over HTTP,
+  not to the gateway WebSocket, so it is unaffected.
 - The whisper.cpp version is pinned via `ARG WHISPER_CPP_TAG` in [server/Dockerfile](./server/Dockerfile).
 - OpenWhispr upstream compatibility was reviewed against
-  [v1.10.2](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.10.2). The StartOS package remains
-  a headless local STT/API service, so the notes/AI Summary rework, meeting capture, team spaces,
-  assistant chat, dictation-pill and Windows microphone fixes from the v1.10.x line are desktop-client
-  concerns and do not require StartOS runtime wiring changes here. OpenWhispr's self-hosted transcription
-  mode still posts multipart `file`/`model`/`language`/`response_format` to `/inference` and
-  `/v1/audio/transcriptions`, both of which this package already serves, so the desktop app can point at
-  this service unchanged. The one server-side item from that line — whisper.cpp wrapping transcripts on a
-  word boundary — is picked up by the whisper.cpp bump below rather than by wrapper changes.
+  [v1.12.5](https://github.com/OpenWhispr/openwhispr/releases/tag/v1.12.5). The StartOS package remains
+  a headless local STT/API service, so the workspace/billing, note editor, meeting, team, assistant and
+  provider changes from the v1.10.3–v1.12.5 line are desktop-client concerns and do not require StartOS
+  runtime wiring changes here. OpenWhispr's self-hosted transcription mode still sends
+  `Authorization: Bearer <API key>` with multipart `file`/`model`/`language` (plus
+  `response_format=verbose_json` when it wants segments) to `<base URL>/audio/transcriptions`, which this
+  package serves for both a `…/v1` and a bare base URL. Its connection test probes `<base>/models` and,
+  on 404, posts to the transcription address without audio and expects 400, which the shim returns, so
+  the desktop app's "Test connection" passes. Custom headers for self-hosted servers (1.12.1) can carry
+  the same `Authorization` header if preferred.
 - First service start downloads the selected Whisper model (75 MB – 1.6 GB) into the `main` volume.
 
 ## Usage
