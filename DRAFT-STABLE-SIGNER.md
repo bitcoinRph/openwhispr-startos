@@ -32,15 +32,12 @@ compatibility remains v1.12.5. This is not a newly published application release
 
 ## Current hard stop
 
-`ci/reviewed-build.json` is **absent**. Snapshot-contract capture was blocked by
-withdrawn tool approval and was not retried. The production `verify-build` and
-`prepare` commands therefore fail closed. Synthetic fixture tests of the
-preparer do **not** prove a successful real-source preparation artifact.
-
-The bundle was rebuilt twice locally with Node 22.23.4/npm 10.9.9, with matching
-hashes. This local reproduction is not fixed-path sandbox reproduction or hosted
-prepare proof. Do not invent the missing contract from the prepared receipt or
-let a prepare run choose its own trusted hashes.
+`ci/reviewed-build.json` now pins the two locally reproduced bundle files, their
+inputs, the full evaluated manifest and the Node executable hash. A no-key
+`verify-build` check passed. A local `prepare` run against commit `84876b55`
+produced only checksummed files and a `publishable: false` receipt. These checks
+do not prove that a Forgejo runner can prepare or sign a package. No `.s9pk`
+exists, and this branch must not publish a release.
 
 ## Reproducible local checks
 
@@ -54,9 +51,9 @@ node_modules/.bin/prettier --check startos
 python3 -I -S -B ci/stable_signer.py release-gate  # expected exit 3 / HOLD
 ```
 
-Once an independently reviewed bundle/input/full-manifest contract has been
-captured and committed in a newly reviewed immutable revision, the intended
-no-key interfaces are:
+The reviewed local bundle/input/full-manifest contract is checked into this
+draft. A hosted no-key prepare run must still match it at the exact commit.
+The intended no-key interfaces are:
 
 ```sh
 python3 -I -S -B ci/stable_signer.py verify-build --node /absolute/reviewed/node
@@ -72,8 +69,8 @@ part of this path.
 
 ## Blockers before any stable-key use
 
-The machine-readable list is `ci/release-policy.json`. In addition to the missing
-reviewed bundle contract:
+The machine-readable list is `ci/release-policy.json`. In addition to the local
+contract that still needs a hosted proof:
 
 1. An owner-approved **OpenWhispr-only** public raw-Ed25519-key SHA256 fingerprint
    must be committed. No existing signer was selected or authorized here.

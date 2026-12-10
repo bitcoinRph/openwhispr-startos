@@ -134,6 +134,7 @@ class StableSignerTests(unittest.TestCase):
         self.assertEqual(report['releaseStatus'], 'HOLD')
         self.assertIsNone(report['publisherRawPublicKeySHA256'])
         self.assertIn('PROTECTED_SIGNER_NOT_INTEGRATED', report['blockers'])
+        self.assertNotIn('REVIEWED_BUNDLE_CONTRACT_NOT_CAPTURED', report['blockers'])
         override = subprocess.run([sys.executable, '-I', '-S', '-B', str(SCRIPT), 'release-gate', '--publish'],
                                   text=True, capture_output=True, timeout=10, cwd=ROOT)
         self.assertEqual(override.returncode, 2)
