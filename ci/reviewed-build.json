@@ -1,0 +1,106 @@
+{
+  "bundle": {
+    "index.cjs": {
+      "sha256": "2a3455cecff4f7021c92d0a3e2e5fc170c0448dc5cc261160127e08f4888a9c2",
+      "size": 1486
+    },
+    "index.js": {
+      "sha256": "73597f8273e405638c3bf41ed7d86cf1c3684cb48c366d76a80d30262d85f655",
+      "size": 2277467
+    }
+  },
+  "bundleInputsSHA256": "45085b793d9fac84b6a17bcae1c17c30b82eb5dd15f28501542c1c53d74cbe31",
+  "gitlinks": {
+    "diction": "e1854f9b83bfa49138d6f2aa797862fab084b074"
+  },
+  "manifest": {
+    "alerts": {
+      "install": null,
+      "restore": null,
+      "start": null,
+      "stop": null,
+      "uninstall": null,
+      "update": null
+    },
+    "canMigrateFrom": "<=0.1.10:0",
+    "canMigrateTo": "=0.1.10:0",
+    "dependencies": {},
+    "description": {
+      "long": {
+        "de_DE": "OpenWhispr STT Server macht dein Start9 zur privaten Sprache-zu-Text-Engine mit whisper.cpp. Die Transkription läuft lokal mit offenen Whisper-Modellen — Audio verlässt nie deinen Server. Nutze es per iPhone über die Diction-Tastatur (diktiere in Telegram, iMessage oder jeder App), den Web-Rekorder, iOS-Kurzbefehle oder jeden OpenAI-kompatiblen Client (inkl. OpenWhispr und Open WebUI). Optionale KI-Bereinigung nutzt dein lokales Ollama.",
+        "en_US": "OpenWhispr STT Server turns your Start9 into a private speech-to-text engine powered by whisper.cpp. All transcription runs locally with open Whisper models — audio never leaves your server. Use it from an iPhone via the Diction keyboard (dictate in Telegram, iMessage, or any app), the built-in web recorder, iOS Shortcuts, or any OpenAI-compatible client (including OpenWhispr desktop and Open WebUI). Optional AI text cleanup routes to your local Ollama.",
+        "es_ES": "OpenWhispr STT Server convierte tu Start9 en un motor privado de voz a texto con whisper.cpp. Toda la transcripción es local con modelos Whisper abiertos: el audio nunca sale de tu servidor. Úsalo desde el iPhone con el teclado Diction (dicta en Telegram, iMessage o cualquier app), la grabadora web, Atajos de iOS o cualquier cliente compatible con OpenAI (incluidos OpenWhispr y Open WebUI). La limpieza con IA opcional usa tu Ollama local.",
+        "fr_FR": "OpenWhispr STT Server transforme votre Start9 en moteur privé de reconnaissance vocale avec whisper.cpp. La transcription est locale avec des modèles Whisper ouverts — l’audio ne quitte jamais votre serveur. Utilisez-le depuis un iPhone via le clavier Diction (dictez dans Telegram, iMessage ou toute app), l’enregistreur web, les Raccourcis iOS ou tout client compatible OpenAI (dont OpenWhispr et Open WebUI). Le nettoyage IA optionnel utilise votre Ollama local.",
+        "pl_PL": "OpenWhispr STT Server zamienia twój Start9 w prywatny silnik mowy na tekst z whisper.cpp. Transkrypcja działa lokalnie z otwartymi modelami Whisper — dźwięk nie opuszcza serwera. Używaj z iPhone’a przez klawiaturę Diction (dyktuj w Telegramie, iMessage lub dowolnej aplikacji), nagrywarkę web, Skróty iOS lub dowolnego klienta OpenAI (w tym OpenWhispr i Open WebUI). Opcjonalne czyszczenie AI korzysta z lokalnej Ollamy."
+      },
+      "short": {
+        "de_DE": "Selbstgehostetes Sprache-zu-Text: iPhone-Tastatur, Web-Rekorder, OpenAI-API",
+        "en_US": "Self-hosted speech-to-text: iPhone keyboard, web recorder, OpenAI API",
+        "es_ES": "Voz a texto autoalojado: teclado iPhone, grabadora web y API OpenAI",
+        "fr_FR": "Voix-à-texte auto-hébergée : clavier iPhone, enregistreur web, API OpenAI",
+        "pl_PL": "Mowa na tekst self-hosted: klawiatura iPhone, nagrywarka web, API OpenAI"
+      }
+    },
+    "donationUrl": null,
+    "gitHash": null,
+    "hardwareAcceleration": false,
+    "hardwareRequirements": {
+      "arch": null,
+      "device": [],
+      "ram": null
+    },
+    "id": "openwhispr",
+    "images": {
+      "gateway": {
+        "arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "emulateMissingAs": "x86_64",
+        "nvidiaContainer": false,
+        "source": {
+          "dockerBuild": {
+            "workdir": "./diction/gateway"
+          }
+        }
+      },
+      "openwhispr": {
+        "arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "emulateMissingAs": "x86_64",
+        "nvidiaContainer": false,
+        "source": {
+          "dockerBuild": {
+            "workdir": "./server"
+          }
+        }
+      }
+    },
+    "license": "MIT",
+    "marketingUrl": "https://openwhispr.com/",
+    "nestedRuntime": false,
+    "osVersion": "0.4.0-beta.9",
+    "packageRepo": "https://github.com/bitcoinRph/openwhispr-startos",
+    "plugins": [],
+    "releaseNotes": {
+      "en_US": "Prepare the OpenWhispr v0.1.10 runtime for a repository-specific stable publisher identity. No service configuration or stored credential format changes."
+    },
+    "satisfies": [
+      "0.1.10:0"
+    ],
+    "sdkVersion": "1.5.3",
+    "title": "OpenWhispr",
+    "upstreamRepo": "https://github.com/OpenWhispr/openwhispr",
+    "version": "0.1.10:1",
+    "volumes": [
+      "main"
+    ]
+  },
+  "nodeSHA256": "94efd062ed066c1a0b332e18249859c905e920eeada5df55d24c99b919629a90",
+  "packageId": "openwhispr",
+  "repository": "bitcoinRph/openwhispr-startos",
+  "schemaVersion": 1,
+  "version": "0.1.10:1"
+}
