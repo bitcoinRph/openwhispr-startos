@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "repository": "bitcoinRph/openwhispr-startos",
+  "packageId": "openwhispr",
+  "version": "0.1.10:1",
+  "baseRelease": "v0.1.10",
+  "baseCommit": "0db36325c81a50439295e7d976b94ca8dc33ac47",
+  "signerMode": "per-repository",
+  "publisherRawPublicKeySHA256": null,
+  "releaseStatus": "HOLD",
+  "publishable": false,
+  "blockers": [
+    "REVIEWED_BUNDLE_CONTRACT_NOT_CAPTURED",
+    "PUBLISHER_PUBLIC_IDENTITY_NOT_APPROVED",
+    "PROTECTED_SIGNER_NOT_INTEGRATED",
+    "NO_SECRET_HOSTED_PREPARE_NOT_PERFORMED",
+    "MUTABLE_CONTAINER_AND_WHISPER_INPUTS_NOT_FROZEN",
+    "AUTHENTICATED_S9PK_VERIFIER_NOT_INTEGRATED",
+    "X86_64_NATIVE_QA_NOT_PERFORMED",
+    "AARCH64_NATIVE_QA_NOT_PERFORMED",
+    "DURABLE_ARTIFACT_HOSTING_NOT_APPROVED"
+  ],
+  "startCli": {
+    "version": "2.5.0",
+    "source": "https://github.com/Start9Labs/start-technologies/releases/download/start-cli/v2.5.0/start-cli_x86_64-linux",
+    "sha256": "023f410cbad4b2971cb6ccdac117aaa27d80cc48eef52212a6f3755697962294"
+  }
+}
