@@ -1,0 +1,30 @@
+{
+  "name": "OpenWhispr no-secret preparation only",
+  "on": {"push": {"branches": ["freehold/openwhispr-prepare"]}},
+  "permissions": {"contents": "read"},
+  "concurrency": {"group": "openwhispr-no-secret-prepare", "cancel-in-progress": false},
+  "jobs": {
+    "prepare": {
+      "if": "github.event_name == 'push' && github.ref == 'refs/heads/freehold/openwhispr-prepare'",
+      "runs-on": "ubuntu-latest",
+      "steps": [
+        {"name": "Record runner kernel (evidence, not signing authority)", "run": "cat /proc/sys/kernel/random/boot_id"},
+        {
+          "name": "Checkout immutable source without stored credentials",
+          "uses": "https://github.com/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+          "with": {"submodules": "recursive", "persist-credentials": false, "fetch-depth": 0}
+        },
+        {
+          "name": "Set up verification runtime",
+          "uses": "https://github.com/actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+          "with": {"node-version": "22.23.4"}
+        },
+        {
+          "name": "Prepare reviewed nonpublishable bundle (publisher secret must be absent at every scope)",
+          "env": {"SOURCE_SHA": "${{ github.sha }}"},
+          "run": "set -eu\npython3 -I -S -B ci/stable_signer.py preflight\nnpm ci --ignore-scripts --no-audit --no-fund\nnpm run check\nnpm test\nnpm run build\npython3 -I -S -B ci/stable_signer.py prepare --node \"$(command -v node)\" --source-sha \"$SOURCE_SHA\" --output \"$RUNNER_TEMP/openwhispr-prepared\""
+        }
+      ]
+    }
+  }
+}
