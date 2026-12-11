@@ -18,6 +18,9 @@ PUBLISHER_INPUTS = frozenset({
     'DEV_KEY', 'DEV_KEY_B64', 'PUBLISHER_KEY', 'PUBLISHER_KEY_B64',
     'FREEHOLD_PUBLISHER_KEY_B64', 'SIGNING_KEY', 'BUILD_KEY',
 })
+# Owner-approved shared "Satoshi" publisher (openwhispr, excalidraw, hyperframes):
+# SHA-256 of the raw 32-byte Ed25519 public key. Public identity only.
+APPROVED_PUBLISHER_RAW_KEY_SHA256 = '1275c4ddc07dcbb0b7f279a94d2474f2ed7eb7a71fbd7f2e1f4794f3aac5a107'
 
 
 class GateError(ValueError):
@@ -34,9 +37,10 @@ def preflight(root=ROOT, environment=None):
             raise GateError('workspace marker present; no-secret preparation refused')
 
 
-def bounded_run(argv, cwd, *, limit=131072, timeout=10):
+def bounded_run(argv, cwd, *, limit=131072, timeout=10, environment=None):
     """Read both pipes within a total byte/deadline budget; reap the group."""
-    environment = {'PATH': '/usr/bin:/bin', 'HOME': str(cwd), 'LANG': 'C.UTF-8'}
+    if environment is None:
+        environment = {'PATH': '/usr/bin:/bin', 'HOME': str(cwd), 'LANG': 'C.UTF-8'}
     process = subprocess.Popen(argv, cwd=cwd, env=environment,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
@@ -249,7 +253,9 @@ def main():
             # This draft is a readiness reporter, not a key loader or an authorization service.
             if (report['repository'] != 'bitcoinRph/openwhispr-startos' or
                     report['publishable'] is not False or report['releaseStatus'] != 'HOLD' or
-                    report['publisherRawPublicKeySHA256'] is not None or not report['blockers']):
+                    report['signerMode'] != 'shared' or report['signerLabel'] != 'Satoshi' or
+                    report['publisherRawPublicKeySHA256'] != APPROVED_PUBLISHER_RAW_KEY_SHA256 or
+                    not report['blockers']):
                 raise GateError('unsupported release policy; a new reviewed signer implementation is required')
             print(json_bytes(report).decode(), end='')
             return 3

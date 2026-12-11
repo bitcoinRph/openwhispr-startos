@@ -1,99 +1,120 @@
-# Stable-publisher preparation — local draft, not release-ready
+# Shared "Satoshi" publisher — local draft, not release-ready
 
-This branch reserves **0.1.10:1**, based on the published wrapper release
-`v0.1.10` at `0db36325c81a50439295e7d976b94ca8dc33ac47`. It retains the
-v0.1.10:0 version definition and supports the signing-only upgrade/downgrade
-without changing service credential or configuration formats. The runtime
-remains whisper.cpp v1.9.6 plus the Diction gitlink
-`e1854f9b83bfa49138d6f2aa797862fab084b074` (v16.1); OpenWhispr desktop
-compatibility remains v1.12.5. This is not a newly published application release.
+This branch reserves **0.1.10:1**, based on the published wrapper release `v0.1.10`
+(`0db36325c81a50439295e7d976b94ca8dc33ac47`). It keeps the v0.1.10:0 version
+definition and supports the signing-only upgrade and downgrade without changing
+credential or configuration formats.
 
-## What exists
+The runtime is unchanged:
 
-- `ci/stable_signer.py`: a **no-key preparer**, not a production signer. It checks
-  for publisher-input environment names without reading/printing their values,
-  refuses nearer/ancestor `.startos/build.key.pem` markers without opening them,
-  binds preparation to a full clean Git commit and initialized reviewed gitlinks,
-  checks exact reviewed bundle file hashes and input digest, and compares the
-  complete evaluated manifest with its reviewed contract (including JSON types).
-- The manifest evaluator uses an explicit Node executable checksum, a clean child
-  environment, snapshot bundle bytes, bounded output/deadlines and process-group
-  cleanup. This is not a substitute for a disposable-VM or UID-isolated signer.
-- Prepared output is restricted to the reviewed JavaScript files, manifest,
-  checksum inventory, commit-bound receipt and `NATIVE-QA-NOT-PERFORMED.txt`.
-  Every receipt is `publishable: false`, `releaseStatus: HOLD`, and marks **both**
-  x86_64 and aarch64 as lacking native QA. Outputs must be outside the source tree.
-- The competing GitHub publisher is replaced, in this local branch only, with
-  source verification. It no longer creates ephemeral keys or publishes releases.
-- `.forgejo/workflows/forgejo-build.yml` is a push-only no-secret prepare workflow
-  for `freehold/openwhispr-prepare`. Actions are commit-pinned and fully qualified;
-  checkout does not retain credentials. There is no signing job, key-loader,
-  release uploader or registry writer. Nothing was pushed or enabled remotely.
+- whisper.cpp v1.9.6
+- Diction gitlink `e1854f9b83bfa49138d6f2aa797862fab084b074` (v16.1)
+- OpenWhispr desktop compatibility v1.12.5
 
-## Current hard stop
+Only the release notes changed: they now name the shared publisher.
 
-`ci/reviewed-build.json` now pins the two locally reproduced bundle files, their
-inputs, the full evaluated manifest and the Node executable hash. A no-key
-`verify-build` check passed. A local `prepare` run against commit `84876b55`
-produced only checksummed files and a `publishable: false` receipt. These checks
-do not prove that a Forgejo runner can prepare or sign a package. No `.s9pk`
-exists, and this branch must not publish a release.
+## Publisher identity
 
-## Reproducible local checks
+The owner approved one shared Ed25519 publisher, labeled **Satoshi**, for `openwhispr`,
+`excalidraw` and `hyperframes`. This replaces the earlier per-repository choice. The
+pinned public identity is the SHA-256 of the raw 32-byte public key:
+
+```
+1275c4ddc07dcbb0b7f279a94d2474f2ed7eb7a71fbd7f2e1f4794f3aac5a107
+```
+
+The private key stays with the owner. It is never sent to Forgejo or GitHub and never
+becomes a CI secret.
+
+## Signing design: build without the key, re-sign locally
+
+1. **No-key hosted candidate.** The workflow `.forgejo/workflows/forgejo-candidate.yml`
+   runs only on pushes to the `freehold/openwhispr-candidate` branch. It runs the existing
+   preparation gates, then `ci/satoshi_signer.py build-candidate`. That command:
+   - clones the exact clean commit fresh with `--no-local`;
+   - copies in the reviewed bundle;
+   - sets the squashfs input trees to umask 022 and owner 1000:1000;
+   - packs x86_64 with pinned start-cli 2.5.0 and a **disposable** key, then deletes the
+     key;
+   - checks the packed manifest against the reviewed contract;
+   - uploads `openwhispr_x86_64.candidate.s9pk`, `candidate.json`, `SHA256SUMS` and
+     `NATIVE-QA-NOT-PERFORMED.txt`, all marked `publishable: false`.
+2. **Local re-sign.** The owner or operator runs `ci/satoshi_signer.py resign`. It needs
+   no Docker and runs no package code. In order, it:
+   - re-authenticates the candidate with the pinned independent verifier;
+   - checks the key file by path with `openssl`: mode 0600, owned by the operator,
+     unencrypted Ed25519, approved fingerprint;
+   - copies the key into a private temporary workspace as canonical PKCS#8;
+   - runs pinned `start-cli s9pk edit pkg.s9pk manifest .`;
+   - deletes the key copy before any output exists;
+   - verifies the signed package again.
+
+   The signed package is accepted only if its root commitment, every member
+   (path/type/size/BLAKE3) and its manifest equal the candidate's, and its embedded
+   publisher equals the approved fingerprint.
+3. **Downstream re-verification.** `ci/satoshi_signer.py verify-signed` runs on the exact
+   bytes fetched from durable hosting.
+
+`start-cli 2.5.0` writes `edit manifest` output with a different member layout, but the
+signed root sighash stays the same. So equality is checked through the authenticated
+commitment and member digests, not raw file bytes.
+
+The earlier prepare-only workflow (`forgejo-build.yml`, proven by run 1842) and
+`stable_signer.py prepare` are unchanged. `release-gate` reports status only; it does not
+authorize signing, and it has no `--publish` bypass.
+
+## Exact commands
 
 ```sh
+# no-key local/CI gates
 python3 -I -S -B ci/stable_signer.py preflight
-npm ci --ignore-scripts --no-audit --no-fund
-npm run check
-npm test
-npm run build
+npm ci --ignore-scripts --no-audit --no-fund && npm run check && npm test && npm run build
 node_modules/.bin/prettier --check startos
-python3 -I -S -B ci/stable_signer.py release-gate  # expected exit 3 / HOLD
+python3 -I -S -B ci/stable_signer.py verify-build --node /abs/reviewed/node   # node sha256 pinned
+python3 -I -S -B ci/stable_signer.py release-gate                             # expected exit 3 (HOLD)
+
+# pre-sign check of the downloaded candidate (no key)
+python3 -I -S -B ci/satoshi_signer.py candidate-check --package CAND.s9pk --arch x86_64 \
+  --source-sha FULL_SHA --source-root /abs/clean/checkout --sha256 SHA_FROM_RUN_LOG \
+  --start-cli /abs/start-cli --verifier /abs/s9pk-v2-verify
+
+# KEY-BEARING local re-sign (owner/operator only; key passed by path, never via env)
+python3 -I -S -B ci/satoshi_signer.py resign --package CAND.s9pk --arch x86_64 \
+  --source-sha FULL_SHA --source-root /abs/clean/checkout --sha256 SHA_FROM_RUN_LOG \
+  --start-cli /abs/start-cli --verifier /abs/s9pk-v2-verify \
+  --key-file /abs/private/key.pem --output /abs/new/output-dir
+
+# post-sign / downstream verification (no key)
+python3 -I -S -B ci/satoshi_signer.py verify-signed --package SIGNED.s9pk --arch x86_64 \
+  --source-sha FULL_SHA --source-root /abs/clean/checkout --sha256 SIGNED_SHA \
+  --start-cli /abs/start-cli --verifier /abs/s9pk-v2-verify
 ```
 
-The reviewed local bundle/input/full-manifest contract is checked into this
-draft. A hosted no-key prepare run must still match it at the exact commit.
-The intended no-key interfaces are:
+The real-tool end-to-end tests run only when these four variables are set:
 
-```sh
-python3 -I -S -B ci/stable_signer.py verify-build --node /absolute/reviewed/node
-python3 -I -S -B ci/stable_signer.py prepare \
-  --node /absolute/reviewed/node --source-sha FULL_40_CHARACTER_GIT_COMMIT \
-  --output /outside/the/checkout/new-prepared-directory
-```
+- `SATOSHI_E2E_START_CLI`
+- `SATOSHI_E2E_VERIFIER`
+- `SATOSHI_E2E_NODE`
+- `SATOSHI_E2E_DOCKER` (must point to a synthetic OCI test double)
 
-These interfaces never sign, install, upload, publish, provision or create keys.
-`release-gate` is a readiness reporter, not signing authorization; there is no
-`--publish` bypass. `make install` and legacy developer workspace setup are not
-part of this path.
+They use disposable keys only.
 
-## Blockers before any stable-key use
+## Remaining blockers
 
-The machine-readable list is `ci/release-policy.json`. In addition to the local
-contract that still needs a hosted proof:
+Status is HOLD and `publishable: false`. The machine-readable list is in
+`ci/release-policy.json` under `blockers`.
 
-1. An owner-approved **OpenWhispr-only** public raw-Ed25519-key SHA256 fingerprint
-   must be committed. No existing signer was selected or authorized here.
-2. A real protected signing executor is not integrated. It must use a fresh
-   disposable VM/top-level job, a commit-correlated successful prepare-only run,
-   the approved fingerprint and checksum-pinned CLI, strict Base64 PEM transport,
-   isolated manifest execution, key cleanup before export, and a short-lived
-   protected repository-secret launch/monitor with verified final absence.
-   Existing repository and owner-level secret names, writable refs, triggerable
-   workflows and VM-runner configuration have **not** been audited here. Never
-   provision a repository secret while this preparer or any foreign task is active.
-3. No hosted no-secret capability/prepare run, Docker image build, pack/image-save
-   compatibility test, or multi-architecture package build has run. The local
-   Docker client cannot reach a daemon. Container bases, external FFmpeg COPY and
-   whisper.cpp's tag-based clone still require immutable input qualification.
-4. The authenticated S9PK body verifier and real payload-corruption regressions
-   are not integrated. Header/CLI metadata checks alone cannot clear this gate.
-5. Native StartOS fresh-install and prior-version-upgrade acceptance, model
-   download/transcription, auth, health, restart and stored-credential preservation
-   remain unperformed for **both architectures**. No app was installed or updated.
-6. Durable artifact hosting and final source-delivery/consumer verification remain
-   unapproved/unproven. No existing v0.1.10 asset may be indexed as a substitute
-   for this future per-repository signer build.
+- **Hosted candidate run.** None has happened. It must prove three things:
+  Docker/BuildKit OCI export, root-runner ownership normalization (the squashfs pins
+  depend on it) and artifact transport.
+- **Real-key re-sign.** Not yet performed.
+- **Mutable build inputs.** Container bases, the FFmpeg COPY image, whisper.cpp's tag
+  clone and apt inputs are not frozen.
+- **Verifier custody.** The independent verifier binary needs durable custody. Its sha256
+  is pinned in the policy.
+- **Native QA.** x86_64 StartOS QA is not done; it needs a fresh install and an upgrade
+  from the installed 0.1.10:0. aarch64 has been neither built nor QA'd.
+- **Publication.** Public corresponding-source delivery, durable hosting and registry
+  signer authorization are not done.
 
-Do not activate either workflow or advertise this branch as a usable stable-signer
-release. A new reviewed revision and the remaining real gates are required.
+Do not advertise this branch as a usable stable-signer release.

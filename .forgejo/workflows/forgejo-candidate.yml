@@ -1,0 +1,44 @@
+{
+  "name": "OpenWhispr no-secret package candidate (disposable signer, not publishable)",
+  "on": {"push": {"branches": ["freehold/openwhispr-candidate"]}},
+  "permissions": {"contents": "read"},
+  "concurrency": {"group": "openwhispr-no-secret-candidate", "cancel-in-progress": false},
+  "jobs": {
+    "candidate": {
+      "if": "github.event_name == 'push' && github.ref == 'refs/heads/freehold/openwhispr-candidate'",
+      "runs-on": "ubuntu-latest",
+      "steps": [
+        {"name": "Record runner kernel (evidence, not signing authority)", "run": "cat /proc/sys/kernel/random/boot_id"},
+        {
+          "name": "Checkout immutable source without stored credentials",
+          "uses": "https://github.com/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
+          "with": {"submodules": "recursive", "persist-credentials": false, "fetch-depth": 0}
+        },
+        {
+          "name": "Set up verification runtime",
+          "uses": "https://github.com/actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+          "with": {"node-version": "22.23.4"}
+        },
+        {
+          "name": "Fetch pinned start-cli and BuildKit builder",
+          "run": "set -eu\nmkdir -m 0700 \"$RUNNER_TEMP/tools\"\ncurl -fsSL --proto '=https' --tlsv1.2 -o \"$RUNNER_TEMP/tools/start-cli\" https://github.com/Start9Labs/start-technologies/releases/download/start-cli/v2.5.0/start-cli_x86_64-linux\necho '023f410cbad4b2971cb6ccdac117aaa27d80cc48eef52212a6f3755697962294  '\"$RUNNER_TEMP/tools/start-cli\" | sha256sum -c -\nchmod 0755 \"$RUNNER_TEMP/tools/start-cli\"\ndocker buildx create --name ow-candidate --driver docker-container --driver-opt image=moby/buildkit:v0.26.3@sha256:5601811fde88bb9e8a577bfe804af82bccb712e1cd07ff94663bded5e628cf75\ndocker buildx inspect --bootstrap ow-candidate"
+        },
+        {
+          "name": "Build x86_64 candidate (publisher secret must be absent at every scope)",
+          "env": {"SOURCE_SHA": "${{ github.sha }}"},
+          "run": "set -eu\npython3 -I -S -B ci/stable_signer.py preflight\nnpm ci --ignore-scripts --no-audit --no-fund\nnpm run check\nnpm test\nnpm run build\npython3 -I -S -B ci/stable_signer.py verify-build --node \"$(readlink -f \"$(command -v node)\")\"\npython3 -I -S -B ci/satoshi_signer.py build-candidate --arch x86_64 --source-sha \"$SOURCE_SHA\" --node \"$(readlink -f \"$(command -v node)\")\" --docker \"$(command -v docker)\" --docker-env BUILDX_BUILDER=ow-candidate --docker-env \"DOCKER_CONFIG=$HOME/.docker\" --start-cli \"$RUNNER_TEMP/tools/start-cli\" --output \"$RUNNER_TEMP/openwhispr-candidate\"\ncat \"$RUNNER_TEMP/openwhispr-candidate/SHA256SUMS\""
+        },
+        {
+          "name": "Upload nonpublishable candidate for local verification",
+          "uses": "https://code.forgejo.org/forgejo/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32",
+          "with": {
+            "name": "openwhispr-candidate-x86_64-${{ github.sha }}",
+            "path": "${{ runner.temp }}/openwhispr-candidate",
+            "if-no-files-found": "error",
+            "retention-days": 7
+          }
+        }
+      ]
+    }
+  }
+}

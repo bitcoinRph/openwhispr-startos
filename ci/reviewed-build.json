@@ -5,11 +5,11 @@
       "size": 1486
     },
     "index.js": {
-      "sha256": "73597f8273e405638c3bf41ed7d86cf1c3684cb48c366d76a80d30262d85f655",
-      "size": 2277467
+      "sha256": "9de5a85d4da19362b3e15e744f72b27c666fa8495df60ed73f95940c2c03855e",
+      "size": 2277461
     }
   },
-  "bundleInputsSHA256": "45085b793d9fac84b6a17bcae1c17c30b82eb5dd15f28501542c1c53d74cbe31",
+  "bundleInputsSHA256": "89ee56f79fb93541540f5d4afc9a97c5706fefb7534fb1731865fde630856535",
   "gitlinks": {
     "diction": "e1854f9b83bfa49138d6f2aa797862fab084b074"
   },
@@ -85,7 +85,7 @@
     "packageRepo": "https://github.com/bitcoinRph/openwhispr-startos",
     "plugins": [],
     "releaseNotes": {
-      "en_US": "Prepare the OpenWhispr v0.1.10 runtime for a repository-specific stable publisher identity. No service configuration or stored credential format changes."
+      "en_US": "Republish the OpenWhispr v0.1.10 runtime under the shared Satoshi publisher identity. No service configuration or stored credential format changes."
     },
     "satisfies": [
       "0.1.10:0"

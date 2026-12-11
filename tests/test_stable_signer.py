@@ -132,8 +132,14 @@ class StableSignerTests(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertIs(report['publishable'], False)
         self.assertEqual(report['releaseStatus'], 'HOLD')
-        self.assertIsNone(report['publisherRawPublicKeySHA256'])
-        self.assertIn('PROTECTED_SIGNER_NOT_INTEGRATED', report['blockers'])
+        # Owner decision 2026-12-11: one shared "Satoshi" publisher identity for
+        # openwhispr/excalidraw/hyperframes supersedes the per-repository choice.
+        self.assertEqual(report['publisherRawPublicKeySHA256'],
+                         '1275c4ddc07dcbb0b7f279a94d2474f2ed7eb7a71fbd7f2e1f4794f3aac5a107')
+        self.assertEqual((report['signerMode'], report['signerLabel']), ('shared', 'Satoshi'))
+        self.assertEqual(set(report['sharedSignerPackages']), {'openwhispr', 'excalidraw', 'hyperframes'})
+        self.assertIn('REAL_KEY_RESIGN_NOT_PERFORMED', report['blockers'])
+        self.assertIn('X86_64_NATIVE_QA_NOT_PERFORMED', report['blockers'])
         self.assertNotIn('REVIEWED_BUNDLE_CONTRACT_NOT_CAPTURED', report['blockers'])
         override = subprocess.run([sys.executable, '-I', '-S', '-B', str(SCRIPT), 'release-gate', '--publish'],
                                   text=True, capture_output=True, timeout=10, cwd=ROOT)
