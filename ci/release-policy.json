@@ -33,7 +33,7 @@
     "name": "s9pk-v2-verify",
     "version": "0.1.0",
     "formatSourceCommit": "59ac0036e6f45433080a90551d92d6d0fd3d8d42",
-    "sha256": "133db34ad97886a128b3ea4f220b3771cdec9f93a684577cf9f6aa262786db4d"
+    "sha256": "f01127c322cadc18182cf3552d614fd70ed783a460214f22d95591e073b98757"
   },
   "packedMembers": {
     "assets.squashfs": {
