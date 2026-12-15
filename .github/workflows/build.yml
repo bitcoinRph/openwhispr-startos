@@ -63,9 +63,14 @@ jobs:
           printf 'unqualified-search-registries = ["docker.io"]\n' | sudo tee /etc/containers/registries.conf.d/99-dockerio.conf
 
       - name: Install Start CLI
+        env:
+          # Unauthenticated API calls share the runner IP's 60-per-hour limit
+          # and fail with 403 when another job has used it up.
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$HOME/.local/bin"
-          url="$(curl -fsSL 'https://api.github.com/repos/Start9Labs/start-technologies/releases?per_page=20' \
+          url="$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            'https://api.github.com/repos/Start9Labs/start-technologies/releases?per_page=20' \
             | jq -r '[.[] | select(.tag_name | startswith("start-cli/")) | .assets[] | select(.name == "start-cli_x86_64-linux") | .browser_download_url][0] // empty')"
           if [ -z "$url" ]; then
             echo "Unable to find start-cli_x86_64-linux in Start9Labs/start-technologies start-cli releases" >&2
