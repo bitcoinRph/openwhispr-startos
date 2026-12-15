@@ -1,11 +1,12 @@
 # openwhispr-startos
 
 [StartOS](https://start9.com/) package for a fully local, self-hosted speech-to-text service —
-whisper.cpp with an iPhone keyboard integration (via the [Diction](https://github.com/omachala/diction)
+whisper.cpp (NVIDIA Parakeet and OpenAI Whisper models) with an iPhone keyboard integration (via the [Diction](https://github.com/omachala/diction)
 gateway), a mobile web recorder (PWA), and an OpenAI-compatible transcription API.
 
 Inspired by (and API-compatible with) the [OpenWhispr](https://github.com/OpenWhispr/openwhispr)
-desktop dictation app, whose local engine is the same whisper.cpp `whisper-server`.
+desktop dictation app, which runs Whisper on the same whisper.cpp `whisper-server` and also offers
+NVIDIA Parakeet among its local models.
 
 ## Architecture
 
@@ -13,26 +14,80 @@ One StartOS service, two images, two daemons sharing the service's network names
 
 ```
 iPhone Diction keyboard ──WS/REST──> [diction-gateway :8080] ──http localhost──┐
-iPhone Safari PWA / iOS Shortcut ──REST──> [whisper shim + server :8081] <─────┘
+iPhone Safari PWA / iOS Shortcut ──REST──> [engine shim :8081] <───────────────┘
 OpenWhispr desktop / Open WebUI ──REST──> :8081
-                     whisper.cpp whisper-server (loopback :8178, child of shim)
+             whisper-server or parakeet-server (loopback :8178, child of shim)
 ```
 
 - **`server/`** — the speech-to-text engine image (Docker build context):
-  whisper.cpp `whisper-server` (built from source, pinned tag) plus a zero-dependency Node shim
-  providing bearer-token auth, `POST /v1/audio/transcriptions` (OpenAI-compatible),
-  `POST /inference` (native whisper.cpp passthrough), `GET /health`, GGML model auto-download,
-  and the mobile PWA recorder. See [server/README.md](./server/README.md).
+  whisper.cpp `whisper-server` and [`parakeet-server`](./server/parakeet-server/parakeet-server.cpp)
+  (a small HTTP server over whisper.cpp's Parakeet runtime), both built from source at a pinned tag,
+  plus a zero-dependency Node shim providing bearer-token auth, `POST /v1/audio/transcriptions`
+  (OpenAI-compatible), `POST /inference` (whisper.cpp-style), `GET /health`, GGML model
+  auto-download, and the mobile PWA recorder. The shim starts the engine that matches the selected
+  model and does the per-request tuning described under [Performance](#performance). See
+  [server/README.md](./server/README.md).
 - **`gateway`** — pinned [`ghcr.io/omachala/diction-gateway`](https://github.com/omachala/diction)
   image (MIT). Speaks the Diction iOS keyboard's WebSocket streaming protocol and forwards audio to
   the local engine (`CUSTOM_BACKEND_URL=http://localhost:8081`, auth header held server-side).
   Optional LLM cleanup can point at a local Ollama (`LLM_BASE_URL`/`LLM_MODEL`).
 - **`startos/`** — the package definition: manifest (two images), two daemons with health checks,
   two interfaces (Web Recorder UI + Keyboard API), token generation on install, and actions
-  (Get API Credentials, Select Whisper Model, Configure AI Cleanup).
+  (Get API Credentials, Select Speech Model, Set Spoken Language, Configure AI Cleanup).
 
-All transcription runs locally with open Whisper GGML models (downloaded once from HuggingFace into
-the service volume). Audio never leaves the server.
+All transcription runs locally with open GGML models — NVIDIA Parakeet TDT v3 or OpenAI Whisper —
+downloaded once from HuggingFace into the service volume. Audio never leaves the server.
+
+## Performance
+
+Measured on a 4-core 2.1 GHz Xeon virtual machine with no GPU, using the 73 clips of
+`hf-internal-testing/librispeech_asr_dummy` (481 s of read English, 1150 words). Every clip went
+through the shim's `POST /v1/audio/transcriptions`, one at a time, with the portable build this
+package ships.
+
+| Version and model                           | Word error rate | Median wait per clip | All 481 s of audio |
+| ------------------------------------------- | --------------- | -------------------- | ------------------ |
+| 0.1.10, Whisper `small`, auto language      | 6.3%            | 6.4 s                | 473 s              |
+| 0.2.0, Whisper `small`, auto language       | 6.5–6.7%        | 1.6–2.0 s            | 145–162 s          |
+| 0.2.0, Whisper `small`, language set        | 6.7%            | 0.9 s                | 92 s               |
+| 0.2.0, Parakeet TDT v3 `q4_k` (new default) | 3.5%            | 0.46 s               | 41 s               |
+| 0.2.0, Parakeet TDT v3 `q8_0`               | 3.7%            | 0.69 s               | 61 s               |
+
+Against 0.1.10, the new default answers a typical clip about 14 times sooner with a little over half
+the word errors. Whisper `small` is 3 to 7 times faster at a cost of two to four more word errors in
+1150.
+
+The larger Whisper models, on a 25-clip subset (166 s, 414 words): `medium` 5.3% at 0.6 times real
+time with the full window and 5.6% at 1.4 times with the sized one; `large-v3-turbo-q5_0` 2.9% at
+0.3 times real time. Parakeet `q4_k` scored 2.7% on the same 25 clips at 11.8 times real time.
+
+A 62 s dictation streamed to the keyboard gateway at speaking pace, the way the Diction keyboard
+sends it:
+
+| Version and model              | Wait after you stop | Live text            |
+| ------------------------------ | ------------------- | -------------------- |
+| 0.1.10, Whisper `small`        | 16.8 s              | none                 |
+| 0.2.0, Whisper `small`         | 4.5 s               | first words at 6.0 s |
+| 0.2.0, Parakeet TDT v3 `q4_k`  | 0.36 s              | first words at 1.1 s |
+
+What produces the gain:
+
+- **Parakeet TDT v3**, a 0.6 B-parameter transducer model that whisper.cpp runs through the same
+  GGML runtime, replaces Whisper `small` as the default. It covers 25 European languages; Whisper
+  remains for the rest.
+- **Whisper encodes only the audio it was given** instead of a padded 30 s window (`base`, `small`,
+  `medium`).
+- **One engine thread per physical core** (up to 8) instead of whisper-server's cap of 4, which
+  the 4-core test machine could not show, and a warm-up request at start so the first dictation is
+  not the slow one.
+- **The gateway transcribes while you speak** (`DICTION_SEGMENTED_FINAL`) and sends live text
+  (`DICTION_PREVIEW=chunked`), so the wait after a long dictation no longer grows with its length.
+- **Abandoned requests are aborted** in the engine instead of running to completion in front of the
+  next one.
+
+Limits of these numbers: they are English read speech only; timings on the test machine vary by
+15–30% between runs; nothing was measured on more than 4 cores or on aarch64 hardware; and the
+streaming test used one recording.
 
 ## Privacy / exposure notes
 
@@ -48,6 +103,7 @@ Requirements: Docker, [start-cli](https://github.com/Start9Labs/start-technologi
 ```bash
 npm ci
 npm run check     # TypeScript check
+npm test          # shim request handling, against a stand-in engine
 make x86          # build openwhispr_x86_64.s9pk
 make arm          # build openwhispr_aarch64.s9pk
 make install      # install the most recent .s9pk, or sideload it via the StartOS UI
@@ -85,7 +141,7 @@ Notes:
   on 404, posts to the transcription address without audio and expects 400, which the shim returns, so
   the desktop app's "Test connection" passes. Custom headers for self-hosted servers (1.12.1) can carry
   the same `Authorization` header if preferred.
-- First service start downloads the selected Whisper model (75 MB – 1.6 GB) into the `main` volume.
+- First service start downloads the selected speech model (75 MB – 1.6 GB) into the `main` volume.
 
 ## Usage
 
