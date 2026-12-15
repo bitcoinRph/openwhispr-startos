@@ -1,16 +1,18 @@
 # OpenWhispr STT Server
 
-Private speech-to-text on your Start9 server, powered by [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
-**Everything runs locally** — Whisper models are downloaded once to your server, and your audio never
-leaves it. No cloud transcription service is ever contacted.
+Private speech-to-text on your Start9 server, powered by [whisper.cpp](https://github.com/ggml-org/whisper.cpp)
+running NVIDIA Parakeet or OpenAI Whisper models. **Everything runs locally** — the speech model is
+downloaded once to your server, and your audio never leaves it. No cloud transcription service is
+ever contacted.
 
 First steps:
 
 1. Run the **Get API Credentials** action and copy your API token.
-2. Start the service. On first start it downloads the selected Whisper model (75 MB – 1.6 GB).
+2. Start the service. On first start it downloads the selected speech model (75 MB – 1.6 GB).
    Transcription becomes available when the download finishes (watch the service logs, or check
    `GET /health` on the Web Recorder address).
-3. Optionally run **Select Whisper Model** to trade speed for accuracy (default: `small`).
+3. Optionally run **Select Speech Model** and **Set Spoken Language** — see
+   [Speed and accuracy](#7-speed-and-accuracy).
 
 ## 1. iPhone keyboard (recommended) — dictate in any app
 
@@ -23,10 +25,12 @@ talk to your Hermes Agent — backed entirely by your own server:
 3. iOS **Settings → General → Keyboard → Keyboards → Add New Keyboard → Diction**, then enable
    **Allow Full Access** (required for the keyboard to reach your server).
 4. In any app, switch to the Diction keyboard, tap the mic, and dictate. The audio goes to your
-   Start9, is transcribed by whisper.cpp, and the text is typed into the field.
+   Start9, is transcribed there, and the text is typed into the field.
+5. Optional: turn on **Live text** in the Diction app (Home → Keyboard) to see your words while you
+   are still talking. The setting appears in recent versions of the app.
 
 The Diction gateway on this service runs open-source ([MIT](https://github.com/omachala/diction)).
-It talks to the local whisper engine over localhost and holds your API token internally — you don't
+It talks to the local speech engine over localhost and holds your API token internally — you don't
 need to enter the token in the Diction app.
 
 > **Note**: the gateway endpoint itself accepts unauthenticated requests (Diction's self-hosted mode
@@ -83,3 +87,29 @@ Bind the Shortcut to the Action Button or Back Tap, dictate, then paste into any
 If you run Ollama on StartOS, run the **Configure AI Cleanup (optional)** action and enter your
 Ollama endpoint (e.g. `http://<ollama-host>:11434/v1`) and a model name (e.g. `llama3.2`). The
 Diction keyboard's "enhance" mode will then polish transcripts using your local LLM — still no cloud.
+Cleanup fixes grammar and punctuation, removes filler words and applies your custom words. A
+question you dictate stays a question: the model is told to clean it, never to answer it. If a
+cleanup comes back with a quarter of your words missing, it is discarded and you get the plain
+transcript.
+
+## 7. Speed and accuracy
+
+- **Model** (**Select Speech Model**). **Parakeet TDT v3** is the default on new installs and by
+  far the fastest choice for Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian,
+  Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish,
+  Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian. It recognises
+  the language by itself and writes punctuation and capitals. For any other language (Arabic,
+  Chinese, Hindi, Japanese, Korean, Turkish, …) pick a **Whisper** model: `small` is a good
+  balance; `large-v3-turbo` is the most accurate but takes several times longer than the recording
+  itself on a small server. A service updated from an earlier version keeps the
+  model it had and shows a task offering the switch.
+- **Language** (**Set Spoken Language**, Whisper models only). Whisper is faster with a fixed
+  language than with auto-detect. A language selected in the Diction app takes precedence.
+- **Long dictations.** The keyboard gateway transcribes each stretch of speech as soon as you pause,
+  so when you stop only the last few seconds are left to do. The wait no longer grows with the
+  length of the recording.
+- **Custom words.** Names and jargon you add to Diction's custom words are passed to Whisper models
+  as spelling hints. Parakeet takes no hints; with Parakeet they are applied by AI cleanup (next
+  section) when you have it configured.
+- **Processor.** The engine uses every physical core, up to 8. Transcription speed scales with the
+  speed of your server's CPU; no GPU is used.

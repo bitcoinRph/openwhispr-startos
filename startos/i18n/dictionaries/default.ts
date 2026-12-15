@@ -4,7 +4,7 @@ const dict = {
   // main.ts
   'Starting OpenWhispr STT Server': 0,
   'Speech-to-Text Engine': 1,
-  'The transcription server is listening. On first start, transcription begins once the Whisper model finishes downloading.': 2,
+  'The transcription server is listening. On first start, transcription begins once the speech model finishes downloading.': 2,
   'The transcription server is not ready': 3,
   'Keyboard Gateway': 4,
   'The Diction keyboard gateway is ready': 5,
@@ -24,11 +24,11 @@ const dict = {
   'API Token': 15,
 
   // actions/selectModel.ts
-  'Whisper Model': 16,
-  'Larger models are more accurate but slower and use more memory. All models run 100% locally on your server.': 17,
+  'Speech Model': 16,
+  'Parakeet is the fastest model and covers English and 24 other European languages. Whisper models cover about 100 languages; larger ones are more accurate but slower. All models run 100% locally on your server.': 17,
   'Switching models downloads the new model on next start (75 MB – 1.6 GB). Transcription is unavailable until the download completes.': 18,
-  'Select Whisper Model': 19,
-  'Choose which local Whisper model to use for transcription': 20,
+  'Select Speech Model': 19,
+  'Choose which local speech recognition model to use for transcription': 20,
 
   // actions/configureLlmCleanup.ts
   'LLM Base URL': 21,
@@ -40,6 +40,13 @@ const dict = {
 
   // init/initializeService.ts
   'Retrieve your API token to use the web recorder, iOS Shortcuts, and API clients': 27,
+  'Switch to the Parakeet model for much faster dictation in English and 24 other European languages': 32,
+
+  // actions/setLanguage.ts
+  'Spoken Language': 28,
+  'The language you dictate in. Whisper models transcribe faster with a fixed language, because auto-detect adds a detection pass to every recording. Parakeet detects the language itself and ignores this setting. A language chosen in the client app, for example in Diction, takes precedence.': 29,
+  'Set Spoken Language': 30,
+  'Choose the language you dictate in, or let the model detect it': 31,
 } as const
 
 /**
