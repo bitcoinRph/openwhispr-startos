@@ -1,4 +1,5 @@
-# Stage 1: build whisper.cpp's whisper-server from pinned source
+# Stage 1: build whisper.cpp's whisper-server, and parakeet-server on top of
+# its Parakeet runtime, from pinned source
 FROM debian:bookworm-slim AS whisper-build
 
 RUN apt-get update && \
@@ -8,26 +9,32 @@ RUN apt-get update && \
 ARG WHISPER_CPP_TAG=v1.9.6
 RUN git clone --depth 1 --branch ${WHISPER_CPP_TAG} https://github.com/ggml-org/whisper.cpp /src
 
+# whisper.cpp ships Parakeet as a one-shot CLI only. parakeet-server keeps the
+# model loaded behind the same /inference protocol as whisper-server; it builds
+# as one more example so it links the tree's own `parakeet` and `common` targets.
+COPY parakeet-server/ /src/examples/parakeet-server/
+RUN echo 'add_subdirectory(parakeet-server)' >> /src/examples/CMakeLists.txt
+
 # GGML_NATIVE=OFF builds a portable CPU baseline instead of detecting the build
 # host's features. Two reasons this is required, not just nice-to-have:
 #   1. aarch64: ggml's native detection emits a self-contradictory -march
 #      (…+dotprod…+nodotprod…) that the assembler rejects under emulated builds.
 #   2. x86_64: a -march=native binary built on a modern CI runner can use AVX-512
 #      and SIGILL on the user's older StartOS CPU (e.g. low-power N100/Celeron).
-# ggml still runtime-dispatches available SIMD, so this stays correct everywhere.
+# The baseline still uses AVX2 and FMA on x86_64 and NEON on aarch64.
 RUN cmake -S /src -B /src/build \
       -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_SHARED_LIBS=OFF \
       -DWHISPER_BUILD_TESTS=OFF \
       -DGGML_NATIVE=OFF && \
-    cmake --build /src/build --target whisper-server -j"$(nproc)"
+    cmake --build /src/build --target whisper-server parakeet-server -j"$(nproc)"
 
 # Stage 2: runtime
 FROM node:22-slim
 
-# ca-certificates is needed for the HTTPS Whisper-model download on first start.
-# libgomp1 is required by the whisper-server binary produced by the CMake
-# Release build. Without it, whisper-server exits at runtime with:
+# ca-certificates is needed for the HTTPS model download on first start.
+# libgomp1 is required by the engine binaries produced by the CMake Release
+# build. Without it, they exit at runtime with:
 #   error while loading shared libraries: libgomp.so.1
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates libgomp1 && \
@@ -40,6 +47,7 @@ RUN apt-get update && \
 COPY --from=mwader/static-ffmpeg:7.1.1 /ffmpeg /usr/local/bin/ffmpeg
 
 COPY --from=whisper-build /src/build/bin/whisper-server /usr/local/bin/whisper-server
+COPY --from=whisper-build /src/build/bin/parakeet-server /usr/local/bin/parakeet-server
 COPY shim/server.js /app/server.js
 COPY web/ /app/web/
 

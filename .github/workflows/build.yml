@@ -37,6 +37,11 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      # Request handling of the engine shim, against a stand-in engine: needs
+      # no model, engine binary or network.
+      - name: Test the shim
+        run: npm test
+
       - name: Install packaging tools
         run: |
           sudo apt-get update
