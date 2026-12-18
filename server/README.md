@@ -92,6 +92,41 @@ All transcription runs locally — audio never leaves the machine.
   `/v1/audio/transcriptions` returns the text on one line with those labels removed, so silence
   comes back as an empty string. `/inference` returns the engine's reply unchanged.
 
+## Voice editing and cleanup (`POST /llm/v1/chat/completions`)
+
+The Diction gateway asks an OpenAI-compatible "LLM" for every text feature. The package points it
+at this route (bearer token as for the rest of the API), so the shim decides what answers:
+
+- **An edit** (the gateway's edit prompts are replaced by the markers `[openwhispr:edit]` and
+  `[openwhispr:edit-selected]`, which is how the shim knows one) is planned by
+  [shim/editor.js](./shim/editor.js). Rules answer when the instruction names its change. Otherwise
+  the configured model is asked, for a rewrite of a short text or for `FIND:`/`REPLACE:` lines on a
+  long one, and its answer is applied only if it can be: the words to find must be in the text, the
+  text must change, and the instruction or the prompt must not come back. If neither can answer,
+  the reply is `422 edit_not_applied` and the gateway reports the edit as failed; the user's text is
+  untouched. The response header `X-OpenWhispr-Edit` says how an edit was done (`command`, `sound`,
+  `respoken`, `replaced`, `model`, `model-rewrite`).
+- **A cleanup** goes to the configured model in the shim's own wording (the dictation between
+  `<transcript>` tags, two worked examples as turns of their own) and the answer is compared with
+  the dictation: if too few of the dictated words are kept in order, too many new ones appear, or a
+  question no longer opens with its question word, the dictation is returned unchanged. With no
+  model, cleanup returns the dictation unchanged.
+- **Anything else** (suggestions, note summaries, chat) is passed to the configured model as the
+  gateway wrote it, with the model name and API key filled in. With no model a note summary is the
+  note's first sentence, and the rest answer `503`.
+
+The text and the spoken instruction are never logged. `GET /health` reports
+`editing: { model, modelReachable, problem, byRule, byModel, failed, cleaned, cleanupsDiscarded,
+averageMs }`; `problem` is one of `unreachable`, `certificate`, `unauthorized`, `not_found`,
+`model_missing`, `error`. The model is checked by listing its models (which does not load one into
+memory), at start, every ten minutes, and a minute after a failure. An address given without a path
+is tried with `/v1` and `/api`.
+
+The measurements, and how the test sets in [test/](./test) were made, are in the
+[package README](../README.md#voice-editing-030). `edit-cases.mjs` is the development set;
+`edit-cases-heldout*.mjs` were each written by someone who had not seen `shim/` and are kept as
+regression floors in `editor.test.mjs`.
+
 ## Environment variables
 
 | Variable         | Default        | Purpose                                                                                |
@@ -106,6 +141,9 @@ All transcription runs locally — audio never leaves the machine.
 | `OW_AUDIO_CTX`   | `auto`         | `auto` sizes Whisper's audio context per clip; `full` always encodes 30 s              |
 | `MODEL_BASE_URL` | HuggingFace    | Where `ggml-<model>.bin` is downloaded from                                            |
 | `GOMP_SPINCOUNT` | `1000`         | How long engine threads spin before sleeping; passed through when set (so is `OMP_WAIT_POLICY`) |
+| `OW_LLM_BASE_URL` | (none)        | OpenAI-compatible model server for edits that need judgement and for cleanup, e.g. `http://ollama.startos:11434/v1` |
+| `OW_LLM_MODEL`   | (none)         | Model name as that server lists it; both must be set for a model to be used            |
+| `OW_LLM_API_KEY` | (none)         | Sent as a bearer token to the model server (Open WebUI needs one)                      |
 
 ## Source patches
 

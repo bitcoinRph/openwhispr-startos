@@ -45,6 +45,95 @@ const speedMessage = async (): Promise<string | null> => {
   }
 }
 
+// The part of the shim's /health reply about voice editing.
+const editingState = z.object({
+  editing: z.object({
+    model: z.string().nullable(),
+    // null until the model server has been asked
+    modelReachable: z.boolean().nullable(),
+    problem: z.string().nullable(),
+  }),
+})
+
+type Health =
+  | { result: 'success' | 'starting'; message: string | null }
+  | { result: 'failure' | 'loading'; message: string }
+
+// What the Voice Editing health check says. A model that is configured but
+// does not answer fails the check and says why: until 0.3.0 that failure was
+// silent, and the app's edit button simply did nothing.
+const editingHealth = async (
+  model: string,
+  address: string,
+): Promise<Health> => {
+  try {
+    const res = await fetch(`http://localhost:${webPort}/health`, {
+      signal: AbortSignal.timeout(2000),
+    })
+    const parsed = editingState.safeParse(await res.json())
+    if (!parsed.success) {
+      return { result: 'failure', message: i18n('Voice editing is not ready') }
+    }
+    const { modelReachable, problem } = parsed.data.editing
+    if (!model) {
+      return {
+        result: 'success',
+        message: i18n(
+          'Ready. Spoken corrections are applied at once, without an AI model: "change Monday to Tuesday", "delete the last sentence", or the words said again correctly. For instructions such as "make this more formal", add a model with the action Configure AI Editing and Cleanup.',
+        ),
+      }
+    }
+    if (modelReachable === null) {
+      return { result: 'loading', message: i18n('Checking the AI model') }
+    }
+    if (modelReachable) {
+      return {
+        result: 'success',
+        message: i18n(
+          'Ready. Spoken corrections are applied at once; other instructions and dictation cleanup go to ${model}.',
+          { model },
+        ),
+      }
+    }
+    const rulesStillWork = i18n(
+      'Spoken corrections still work; instructions that need the AI model, and dictation cleanup, do not.',
+    )
+    const reason =
+      problem === 'unauthorized'
+        ? i18n(
+            'The AI model server at ${address} refused the request: the API key is missing or wrong. Enter it with the action Configure AI Editing and Cleanup.',
+            { address },
+          )
+        : problem === 'not_found'
+          ? i18n(
+              'The address ${address} answers, but not as an OpenAI-compatible model server. Check the path: for Ollama it ends in /v1, for Open WebUI in /api.',
+              { address },
+            )
+          : problem === 'model_missing'
+            ? i18n(
+                'The AI model server at ${address} has no model named ${model}. Check the name with the action Configure AI Editing and Cleanup; the service logs list the models it has.',
+                { address, model },
+              )
+            : problem === 'certificate'
+              ? i18n(
+                  'The certificate of ${address} is not trusted from inside this service. Use the http:// address of the model server.',
+                  { address },
+                )
+              : problem === 'unreachable'
+                ? i18n(
+                    'The AI model server at ${address} cannot be reached. Check the address and that the server is running.',
+                    { address },
+                  )
+                : i18n(
+                    'The AI model server at ${address} answered with an error. The service logs have the details.',
+                    { address },
+                  )
+    return { result: 'failure', message: `${reason} ${rulesStillWork}` }
+  } catch {
+    return { result: 'failure', message: i18n('Voice editing is not ready') }
+  }
+}
+
 export const main = sdk.setupMain(async ({ effects }) => {
   console.info(i18n('Starting OpenWhispr STT Server'))
 
@@ -54,6 +143,11 @@ export const main = sdk.setupMain(async ({ effects }) => {
   const token = store?.token ?? ''
   const model = store?.model ?? 'small'
   const language = store?.language ?? 'auto'
+  const llmBaseUrl = store?.llmBaseUrl?.trim() ?? ''
+  const llmModel = store?.llmModel?.trim() ?? ''
+  const llmApiKey = store?.llmApiKey?.trim() ?? ''
+  const llmConfigured = llmBaseUrl !== '' && llmModel !== ''
+  const voiceEditing = store?.voiceEditing !== false
 
   const whisperSub = await sdk.SubContainer.of(
     effects,
@@ -108,17 +202,47 @@ export const main = sdk.setupMain(async ({ effects }) => {
     // 1665 words and more computing, so it keeps the gateway's own value.
     gatewayEnv.DICTION_SEGMENT_MIN_MS = '4000'
   }
-  if (store?.llmBaseUrl && store?.llmModel) {
-    // LLM_PROMPT is left unset on purpose. The gateway's own cleanup prompt
+  const whisperEnv: Record<string, string> = {
+    OW_TOKEN: token,
+    OW_MODEL: model,
+    OW_LANGUAGE: language,
+    PORT: String(webPort),
+  }
+  if (voiceEditing) {
+    // The gateway's "language model" is the shim. Voice edits are carried out
+    // there, most of them by rule in a millisecond; what needs a real model,
+    // and everything that is not an edit, the shim passes on to the user's
+    // model when one is configured. The gateway therefore reports edit mode
+    // and Writing Tools to the app whether or not there is a model, and the
+    // app's edit button has something to talk to.
+    gatewayEnv.LLM_BASE_URL = `http://localhost:${webPort}/llm/v1`
+    gatewayEnv.LLM_MODEL = llmModel || 'openwhispr-editor'
+    gatewayEnv.LLM_API_KEY = token
+    // The edit prompts are markers the shim recognises an edit by. LLM_PROMPT
+    // (cleanup) is left unset on purpose: the gateway's own cleanup prompt
     // tells the model not to answer questions found in the dictation, applies
     // the app's custom words and tone, and is the only prompt for which the
     // gateway rejects a cleanup that dropped a quarter of the words.
-    gatewayEnv.LLM_BASE_URL = store.llmBaseUrl
-    gatewayEnv.LLM_MODEL = store.llmModel
-    // Gateway v13 fails /v1/text/* closed: with AUTH_ENABLED unset it answers
-    // 403 text_routes_closed unless TEXT_ROUTES_OPEN is set, which would break
-    // cleanup and edit. Opened only alongside a configured LLM, since the
-    // gateway registers those routes solely when one is set.
+    gatewayEnv.LLM_PROMPT_EDIT = '[openwhispr:edit]'
+    gatewayEnv.LLM_PROMPT_EDIT_SELECTED = '[openwhispr:edit-selected]'
+    // The gateway fails /v1/text/* closed (403 text_routes_closed) unless
+    // this is set, which would break edit and cleanup from the app.
+    gatewayEnv.TEXT_ROUTES_OPEN = 'true'
+    if (llmConfigured) {
+      whisperEnv.OW_LLM_BASE_URL = llmBaseUrl
+      whisperEnv.OW_LLM_MODEL = llmModel
+      if (llmApiKey) whisperEnv.OW_LLM_API_KEY = llmApiKey
+    } else {
+      // The app's chat needs a real model. Without one the gateway would
+      // offer chat and send it to the shim, which has no answer.
+      gatewayEnv.CHAT_PROVIDER = 'off'
+    }
+  } else if (llmConfigured) {
+    // Voice editing switched off: the gateway talks to the model itself, as
+    // it did before 0.3.0.
+    gatewayEnv.LLM_BASE_URL = llmBaseUrl
+    gatewayEnv.LLM_MODEL = llmModel
+    if (llmApiKey) gatewayEnv.LLM_API_KEY = llmApiKey
     gatewayEnv.TEXT_ROUTES_OPEN = 'true'
   }
 
@@ -127,12 +251,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
       subcontainer: whisperSub,
       exec: {
         command: ['node', '/app/server.js'],
-        env: {
-          OW_TOKEN: token,
-          OW_MODEL: model,
-          OW_LANGUAGE: language,
-          PORT: String(webPort),
-        },
+        env: whisperEnv,
       },
       ready: {
         display: i18n('Speech-to-Text Engine'),
@@ -167,6 +286,21 @@ export const main = sdk.setupMain(async ({ effects }) => {
             successMessage: i18n('The Diction keyboard gateway is ready'),
             errorMessage: i18n('The Diction keyboard gateway is not ready'),
           }),
+      },
+      requires: ['whisper'],
+    })
+    .addHealthCheck('editing', {
+      ready: {
+        display: i18n('Voice Editing'),
+        fn: async () =>
+          voiceEditing
+            ? editingHealth(llmConfigured ? llmModel : '', llmBaseUrl)
+            : {
+                result: 'disabled' as const,
+                message: i18n(
+                  'The built-in voice editor is switched off in the action Configure AI Editing and Cleanup.',
+                ),
+              },
       },
       requires: ['whisper'],
     })

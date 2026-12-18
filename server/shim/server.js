@@ -10,6 +10,9 @@
  *   - GET /health (unauthenticated readiness/status)
  *   - a mobile PWA recorder served from /app/web
  *   - GGML model download into MODELS_DIR on startup
+ *   - POST /llm/v1/chat/completions, the "language model" the Diction gateway
+ *     is pointed at: voice edits are carried out here (editor.js), and
+ *     everything else goes on to the user's own model when one is configured
  *
  * Speed comes from three things done here rather than in the engine:
  *   - Whisper pads every clip to 30 s before encoding it. Dictation is mostly
@@ -29,6 +32,8 @@ const fs = require("fs");
 const path = require("path");
 const os = require("os");
 const { spawn } = require("child_process");
+const { Readable } = require("stream");
+const editor = require("./editor");
 
 // --- Configuration ---
 
@@ -62,6 +67,26 @@ const AUDIO_CTX_MODE = (process.env.OW_AUDIO_CTX || "auto").trim();
 // still speaking (DICTION_PREVIEW_URL in startos/main.ts). Same request, same
 // reply; the path only tells the queue that nobody is waiting on this one.
 const PREVIEW_PREFIX = "/preview";
+
+// The gateway sends its language-model requests here (LLM_BASE_URL in
+// startos/main.ts). The user's own model, if any, is only ever called from
+// this process, which is what lets it send an API key, say why a model does
+// not answer, and skip the model for edits that need none.
+const LLM_PREFIX = "/llm";
+const LLM_BASE_URL = (process.env.OW_LLM_BASE_URL || "").trim().replace(/\/+$/, "");
+const LLM_MODEL = (process.env.OW_LLM_MODEL || "").trim();
+const LLM_API_KEY = (process.env.OW_LLM_API_KEY || "").trim();
+const LLM_CONFIGURED = LLM_BASE_URL !== "" && LLM_MODEL !== "";
+// The address in use. It is LLM_BASE_URL unless that turned out to be the
+// server's root, and the API was found under /v1 or /api (see checkModel).
+let llmBase = LLM_BASE_URL;
+// The gateway gives an edit 20 s in all (DICTION_ENHANCE_TIMEOUT_MS). A model
+// that has not answered by then is answering nobody.
+const LLM_EDIT_TIMEOUT_MS = parseInt(process.env.OW_LLM_EDIT_TIMEOUT_MS, 10) || 19000;
+const LLM_FORWARD_TIMEOUT_MS = 125000;
+const LLM_CHECK_EVERY_MS = 10 * 60 * 1000;
+const LLM_RECHECK_AFTER_FAILURE_MS = 60 * 1000;
+const MAX_CHAT_BODY_BYTES = 4 * 1024 * 1024;
 
 const MAX_BODY_BYTES = 100 * 1024 * 1024; // 413 above this
 const INFERENCE_TIMEOUT_MS = 300000;
@@ -739,13 +764,13 @@ async function pump() {
 
 // --- Request body collection ---
 
-function readBody(req, res) {
+function readBody(req, res, limit = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let received = 0;
     req.on("data", (chunk) => {
       received += chunk.length;
-      if (received > MAX_BODY_BYTES) {
+      if (received > limit) {
         sendJson(res, 413, { error: "request body too large" });
         req.destroy();
         reject(new Error("body too large"));
@@ -893,6 +918,392 @@ async function handleInference(req, res) {
   if (result) sendBody(res, result.statusCode, result.contentType, result.body);
 }
 
+// --- Voice editing and the language model ---
+
+// What GET /health reports under `editing`, and the dashboard shows.
+const editing = {
+  model: LLM_CONFIGURED ? LLM_MODEL : null,
+  // null until the model has been asked; then true, or false with a `problem`:
+  // unreachable | certificate | unauthorized | not_found | model_missing | error
+  modelReachable: null,
+  problem: null,
+  byRule: 0,
+  byModel: 0,
+  failed: 0,
+  // Cleanups a model did, and those dropped because the answer was not the
+  // dictation tidied (the dictation was returned as it was).
+  cleaned: 0,
+  cleanupsDiscarded: 0,
+  recentMs: [],
+};
+
+let modelCheckTimer = null;
+
+function editingReport() {
+  const recent = editing.recentMs;
+  return {
+    model: editing.model,
+    modelReachable: editing.modelReachable,
+    problem: editing.problem,
+    byRule: editing.byRule,
+    byModel: editing.byModel,
+    failed: editing.failed,
+    cleaned: editing.cleaned,
+    cleanupsDiscarded: editing.cleanupsDiscarded,
+    averageMs: recent.length ? Math.round(recent.reduce((a, b) => a + b, 0) / recent.length) : null,
+  };
+}
+
+class ModelError extends Error {
+  constructor(problem, detail) {
+    super(detail);
+    this.problem = problem;
+  }
+}
+
+function problemForStatus(status) {
+  if (status === 401 || status === 403) return "unauthorized";
+  if (status === 404 || status === 405) return "not_found";
+  return "error";
+}
+
+// fetch() reports every network failure as "fetch failed"; the reason is in
+// the cause.
+function modelErrorFrom(err) {
+  if (err instanceof ModelError) return err;
+  const cause = err && err.cause ? err.cause : err;
+  const code = String((cause && cause.code) || (err && err.name) || "");
+  const detail = `${code || "error"}: ${(cause && cause.message) || (err && err.message) || "request failed"}`;
+  if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ERR_TLS|ERR_SSL/i.test(code)) return new ModelError("certificate", detail);
+  if (/ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|TIMEOUT|Timeout|UND_ERR/i.test(code)) {
+    return new ModelError("unreachable", detail);
+  }
+  return new ModelError("error", detail);
+}
+
+function noteModel(problem, detail) {
+  const reachable = problem === null;
+  if (editing.modelReachable !== reachable || editing.problem !== problem) {
+    log(
+      reachable
+        ? `language model ${LLM_MODEL} at ${llmBase} answers`
+        : `language model ${LLM_MODEL} at ${llmBase} cannot be used (${problem}): ${String(detail).slice(0, 300)}`,
+    );
+  }
+  editing.modelReachable = reachable;
+  editing.problem = problem;
+}
+
+function modelFetch(pathname, init, signal, timeoutMs) {
+  const headers = { "Content-Type": "application/json" };
+  if (LLM_API_KEY) headers.Authorization = `Bearer ${LLM_API_KEY}`;
+  const signals = [AbortSignal.timeout(timeoutMs)];
+  if (signal) signals.push(signal);
+  const { base, ...options } = init;
+  return fetch(`${base || llmBase}${pathname}`, { ...options, headers, signal: AbortSignal.any(signals) });
+}
+
+// The model names a server lists, in the OpenAI shape and in Ollama's own.
+function listedModels(body) {
+  try {
+    const parsed = JSON.parse(body);
+    const rows = Array.isArray(parsed.data) ? parsed.data : Array.isArray(parsed.models) ? parsed.models : [];
+    return rows.map((row) => String((row && (row.id || row.name || row.model)) || "")).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+const sameModel = (a, b) => a === b || a === `${b}:latest` || `${a}:latest` === b;
+
+// A server that runs a single model (llama.cpp, LM Studio) answers to any
+// name, whatever it lists. Asking for one token tells such a server from one
+// that really lacks the model, which refuses at once without loading anything.
+async function modelAnswersToName() {
+  const res = await modelFetch(
+    "/chat/completions",
+    {
+      method: "POST",
+      body: JSON.stringify({ model: LLM_MODEL, messages: [{ role: "user", content: "ok" }], max_completion_tokens: 1 }),
+    },
+    null,
+    30000,
+  );
+  await res.text();
+  return res.ok;
+}
+
+// What a server answers when asked for its models at `base`.
+async function listModels(base) {
+  const res = await modelFetch("/models", { method: "GET", base }, null, 8000);
+  const body = await res.text();
+  if (res.status === 401 || res.status === 403) return { problem: "unauthorized", detail: `GET ${base}/models answered ${res.status}` };
+  if (res.status === 404 || res.status === 405) return { problem: "not_found", detail: `GET ${base}/models answered ${res.status}` };
+  if (!res.ok) return { problem: "error", detail: `GET ${base}/models answered ${res.status}: ${body.slice(0, 200)}` };
+  try {
+    const parsed = JSON.parse(body);
+    if (parsed && (Array.isArray(parsed.data) || Array.isArray(parsed.models))) return { problem: null, names: listedModels(body) };
+  } catch {}
+  // A web page, for instance: something is there, but not the API.
+  return { problem: "not_found", detail: `GET ${base}/models did not answer with a list of models` };
+}
+
+// Asks the server which models it has. Cheap, and unlike a test edit it does
+// not make an idle Ollama load a model into memory.
+async function checkModel() {
+  try {
+    let found = await listModels(llmBase);
+    // The usual slip is the address without its path. Ollama and most others
+    // serve the API under /v1, Open WebUI under /api.
+    if (found.problem === "not_found" && new URL(LLM_BASE_URL).pathname.replace(/\/+$/, "") === "") {
+      for (const suffix of ["/v1", "/api"]) {
+        const tried = await listModels(LLM_BASE_URL + suffix);
+        if (tried.problem === "not_found") continue;
+        llmBase = LLM_BASE_URL + suffix;
+        log(`the model server's API is at ${llmBase}; using that address`);
+        found = tried;
+        break;
+      }
+    }
+    if (found.problem) {
+      noteModel(found.problem, found.detail);
+    } else if (found.names.length && !found.names.some((name) => sameModel(name, LLM_MODEL)) && !(await modelAnswersToName())) {
+      noteModel("model_missing", `the server has ${found.names.slice(0, 12).join(", ")}`);
+    } else {
+      noteModel(null);
+    }
+  } catch (err) {
+    const failure = modelErrorFrom(err);
+    noteModel(failure.problem, failure.message);
+  }
+  scheduleModelCheck(editing.modelReachable ? LLM_CHECK_EVERY_MS : LLM_RECHECK_AFTER_FAILURE_MS);
+}
+
+function scheduleModelCheck(delayMs) {
+  if (!LLM_CONFIGURED || shuttingDown) return;
+  clearTimeout(modelCheckTimer);
+  modelCheckTimer = setTimeout(checkModel, delayMs);
+  modelCheckTimer.unref();
+}
+
+function sendChat(res, text, how) {
+  res.setHeader("X-OpenWhispr-Edit", how);
+  sendJson(res, 200, {
+    id: `chatcmpl-${crypto.randomUUID()}`,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model: LLM_CONFIGURED ? LLM_MODEL : "openwhispr-editor",
+    choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+  });
+}
+
+function sendChatError(res, status, type, message) {
+  sendJson(res, status, { error: { message, type } });
+}
+
+// Asks the configured model for one step of an edit and returns what it wrote.
+async function askModel(edit, step, signal) {
+  const res = await modelFetch(
+    "/chat/completions",
+    { method: "POST", body: JSON.stringify(editor.modelRequest(edit, LLM_MODEL, step)) },
+    signal,
+    LLM_EDIT_TIMEOUT_MS,
+  );
+  const body = await res.text();
+  if (!res.ok) throw new ModelError(problemForStatus(res.status), `answered ${res.status}: ${body.slice(0, 200)}`);
+  try {
+    const content = JSON.parse(body).choices[0].message.content;
+    if (typeof content === "string" && content.trim()) return content;
+  } catch {}
+  throw new ModelError("error", "answered without any text");
+}
+
+function recordEdit(ms) {
+  editing.recentMs.push(ms);
+  if (editing.recentMs.length > SPEED_WINDOW) editing.recentMs.shift();
+}
+
+// One voice edit. The text and the instruction are the user's own words and
+// are never logged; the log says how the edit was done and how long it took.
+async function answerEdit(edit, res) {
+  const started = Date.now();
+  const gone = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) gone.abort();
+  });
+
+  const plan = editor.planEdit(edit);
+  let result = plan && plan.text !== undefined ? plan : null;
+  let why = null;
+  // The model is asked only for what the rules cannot do. Where both can
+  // answer the rules are the better editor: on edits written by someone who
+  // had not seen them, a 3B model got wrong what they got right.
+  if (plan && plan.ask && LLM_CONFIGURED) {
+    // One deadline for every step: a second attempt that would run past the
+    // gateway's own limit is not started.
+    const deadline = AbortSignal.any([AbortSignal.timeout(LLM_EDIT_TIMEOUT_MS), gone.signal]);
+    try {
+      let applied = null;
+      for (const step of editor.modelSteps(edit)) {
+        if (Date.now() - started > LLM_EDIT_TIMEOUT_MS / 2 && step !== editor.modelSteps(edit)[0]) break;
+        applied = editor.applyModelAnswer(edit, step, await askModel(edit, step, deadline));
+        noteModel(null);
+        if (applied) break;
+      }
+      if (applied) result = applied;
+      else why = "the model's answer could not be applied to the text";
+    } catch (err) {
+      if (gone.signal.aborted) return;
+      const failure = modelErrorFrom(err);
+      why = `the model did not answer (${failure.problem}: ${failure.message})`;
+      noteModel(failure.problem, failure.message);
+      scheduleModelCheck(LLM_RECHECK_AFTER_FAILURE_MS);
+    }
+  } else if (!result) {
+    why =
+      plan && plan.ask
+        ? "this instruction needs a language model, and none is configured"
+        : "nothing in the text matches the instruction";
+  }
+
+  const ms = Date.now() - started;
+  if (result && result.text.trim() !== "") {
+    if (result.how.startsWith("model")) editing.byModel++;
+    else editing.byRule++;
+    recordEdit(ms);
+    log(`edit (${edit.mode}) done by ${result.how} in ${ms}ms`);
+    sendChat(res, result.text, result.how);
+    return;
+  }
+  editing.failed++;
+  log(`edit (${edit.mode}) not applied after ${ms}ms: ${why || "the result was empty"}`);
+  sendChatError(res, 422, "edit_not_applied", why || "the edit left no text");
+}
+
+// A cleanup by the user's model. The answer is only passed on when it is the
+// dictation tidied; one that left the speaker's words behind is dropped and
+// the dictation goes back as it was said. Neither is logged.
+async function answerCleanup(cleanup, res) {
+  const started = Date.now();
+  const gone = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) gone.abort();
+  });
+  try {
+    const upstream = await modelFetch(
+      "/chat/completions",
+      { method: "POST", body: JSON.stringify(cleanup.body) },
+      gone.signal,
+      LLM_FORWARD_TIMEOUT_MS,
+    );
+    const body = await upstream.text();
+    if (!upstream.ok) {
+      // The gateway falls back to the plain transcript on an error, and logs it.
+      noteModel(problemForStatus(upstream.status), `answered ${upstream.status}: ${body.slice(0, 200)}`);
+      scheduleModelCheck(LLM_RECHECK_AFTER_FAILURE_MS);
+      sendBody(res, upstream.status, upstream.headers.get("content-type") || "application/json", body);
+      return;
+    }
+    noteModel(null);
+    let content = "";
+    try {
+      content = JSON.parse(body).choices[0].message.content;
+    } catch {}
+    const result = editor.cleanupAnswer(cleanup.transcript, content, cleanup.toned);
+    if (result.how === "unchanged") {
+      editing.cleanupsDiscarded++;
+      log(`cleanup discarded after ${Date.now() - started}ms: the model's answer did not keep the dictated words`);
+    } else {
+      editing.cleaned++;
+      log(`cleanup done by model in ${Date.now() - started}ms`);
+    }
+    sendChat(res, result.text, result.how);
+  } catch (err) {
+    if (gone.signal.aborted) return;
+    const failure = modelErrorFrom(err);
+    noteModel(failure.problem, failure.message);
+    scheduleModelCheck(LLM_RECHECK_AFTER_FAILURE_MS);
+    sendChatError(res, 502, "model_unavailable", `the language model did not answer (${failure.problem})`);
+  }
+}
+
+// Everything else that is not an edit (suggestions, summaries, chat) goes to
+// the user's model as the gateway wrote it, with the model name and key set here.
+async function forwardChat(request, res) {
+  const gone = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) gone.abort();
+  });
+  try {
+    const upstream = await modelFetch(
+      "/chat/completions",
+      { method: "POST", body: JSON.stringify({ ...request, model: LLM_MODEL }) },
+      gone.signal,
+      LLM_FORWARD_TIMEOUT_MS,
+    );
+    const contentType = upstream.headers.get("content-type") || "application/json";
+    if (request.stream === true && upstream.ok && upstream.body) {
+      noteModel(null);
+      res.writeHead(upstream.status, { "Content-Type": contentType, "Cache-Control": "no-cache" });
+      Readable.fromWeb(upstream.body)
+        .on("error", () => res.destroy())
+        .pipe(res);
+      return;
+    }
+    const body = await upstream.text();
+    if (upstream.ok) noteModel(null);
+    else {
+      noteModel(problemForStatus(upstream.status), `answered ${upstream.status}: ${body.slice(0, 200)}`);
+      scheduleModelCheck(LLM_RECHECK_AFTER_FAILURE_MS);
+    }
+    sendBody(res, upstream.status, contentType, body);
+  } catch (err) {
+    if (gone.signal.aborted) return;
+    const failure = modelErrorFrom(err);
+    noteModel(failure.problem, failure.message);
+    scheduleModelCheck(LLM_RECHECK_AFTER_FAILURE_MS);
+    if (!res.headersSent) sendChatError(res, 502, "model_unavailable", `the language model did not answer (${failure.problem})`);
+    else res.destroy();
+  }
+}
+
+async function handleChat(req, res) {
+  let request;
+  try {
+    request = JSON.parse((await readBody(req, res, MAX_CHAT_BODY_BYTES)).toString("utf8"));
+  } catch {
+    if (!res.headersSent) sendChatError(res, 400, "invalid_request", "the request body is not JSON");
+    return;
+  }
+  const messages = request && Array.isArray(request.messages) ? request.messages : [];
+  const textOf = (message) => (message && typeof message.content === "string" ? message.content : "");
+  const system = textOf(messages.find((message) => message && message.role === "system"));
+  const user = textOf([...messages].reverse().find((message) => message && message.role === "user"));
+
+  const edit = editor.parseEditRequest(system, user);
+  if (edit) {
+    await answerEdit(edit, res);
+    return;
+  }
+  if (system.startsWith(editor.EDIT_PROMPT) || system.startsWith(editor.EDIT_SELECTED_PROMPT)) {
+    sendChatError(res, 422, "edit_not_applied", "the edit request could not be read");
+    return;
+  }
+  if (LLM_CONFIGURED) {
+    const cleanup = editor.cleanupRequest(request, LLM_MODEL);
+    if (cleanup) await answerCleanup(cleanup, res);
+    else await forwardChat(request, res);
+    return;
+  }
+  const plain = editor.answerWithoutModel(system, user);
+  if (plain) {
+    sendChat(res, plain.text, plain.how);
+    return;
+  }
+  sendChatError(res, 503, "no_model", "no language model is configured");
+}
+
 const STATIC_FILES = {
   "/": { file: "index.html", type: "text/html; charset=utf-8" },
   "/index.html": { file: "index.html", type: "text/html; charset=utf-8" },
@@ -920,7 +1331,7 @@ const server = http.createServer((req, res) => {
   const pathname = (req.url || "/").split("?")[0];
 
   if (req.method === "GET" && pathname === "/health") {
-    sendJson(res, 200, { ...state, speed: speedReport() });
+    sendJson(res, 200, { ...state, speed: speedReport(), editing: editingReport() });
     return;
   }
   if (req.method === "GET" && Object.prototype.hasOwnProperty.call(STATIC_FILES, pathname)) {
@@ -946,6 +1357,18 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === "POST" && pathname === "/inference") {
     handleInference(req, res);
+    return;
+  }
+  if (req.method === "POST" && pathname === `${LLM_PREFIX}/v1/chat/completions`) {
+    // A fault in the editor must never reach the process: dictation runs in it.
+    // The message of an error can quote the user's text, so only its kind and
+    // place are logged.
+    handleChat(req, res).catch((err) => {
+      const where = String((err && err.stack) || "").split("\n")[1] || "";
+      log(`edit request failed: ${(err && err.name) || "error"} ${where.trim().slice(0, 120)}`);
+      if (!res.headersSent) sendChatError(res, 500, "internal_error", "the request could not be handled");
+      else res.destroy();
+    });
     return;
   }
 
@@ -978,6 +1401,12 @@ server.listen(PORT, () => {
     `listening on :${PORT} (model=${MODEL}, engine=${ENGINE}, threads=${THREADS}, language=${LANGUAGE})`,
   );
   log(`cpu: ${describeCpu()}`);
+  log(
+    LLM_CONFIGURED
+      ? `voice editing: built-in rules, then ${LLM_MODEL} at ${LLM_BASE_URL}${LLM_API_KEY ? " (with an API key)" : ""}`
+      : "voice editing: built-in rules only (no language model configured)",
+  );
+  scheduleModelCheck(0);
   downloadModel()
     .then(() => spawnEngine())
     .catch((err) => {
