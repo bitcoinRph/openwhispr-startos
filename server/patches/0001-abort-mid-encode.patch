@@ -1,0 +1,94 @@
+diff --git a/src/parakeet.cpp b/src/parakeet.cpp
+index 50dd657b..3ab30574 100644
+--- a/src/parakeet.cpp
++++ b/src/parakeet.cpp
+@@ -185,7 +185,9 @@ static bool ggml_graph_compute_helper(
+       ggml_backend_sched_t   sched,
+         struct ggml_cgraph * graph,
+                        int   n_threads,
+-                      bool   sched_reset = true) {
++                      bool   sched_reset = true,
++       ggml_abort_callback   abort_callback = nullptr,
++                      void * abort_callback_data = nullptr) {
+     for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+         ggml_backend_t backend = ggml_backend_sched_get_backend(sched, i);
+         ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+@@ -195,6 +197,13 @@ static bool ggml_graph_compute_helper(
+         if (fn_set_n_threads) {
+             fn_set_n_threads(backend, n_threads);
+         }
++
++        // Let the backend stop in the middle of a graph, not only between
++        // graphs. Set on every call, so a callback never outlives its data.
++        auto * fn_set_abort_callback = (ggml_backend_set_abort_callback_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback");
++        if (fn_set_abort_callback) {
++            fn_set_abort_callback(backend, abort_callback, abort_callback_data);
++        }
+     }
+ 
+     const bool t = (ggml_backend_sched_graph_compute(sched, graph) == GGML_STATUS_SUCCESS);
+@@ -2094,7 +2103,7 @@ static bool parakeet_encode_internal(
+         ggml_backend_tensor_set(rel_pos_t, pos.data(), 0, pos.size() * sizeof(float));
+     }
+ 
+-    if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
++    if (!ggml_graph_compute_helper(sched, gf, n_threads, true, abort_callback, abort_callback_data)) {
+         return false;
+     }
+ 
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 0336bf77..576f475d 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -173,7 +173,9 @@ static bool ggml_graph_compute_helper(
+       ggml_backend_sched_t   sched,
+         struct ggml_cgraph * graph,
+                        int   n_threads,
+-                      bool   sched_reset = true) {
++                      bool   sched_reset = true,
++       ggml_abort_callback   abort_callback = nullptr,
++                      void * abort_callback_data = nullptr) {
+     for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+         ggml_backend_t backend = ggml_backend_sched_get_backend(sched, i);
+         ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+@@ -183,6 +185,13 @@ static bool ggml_graph_compute_helper(
+         if (fn_set_n_threads) {
+             fn_set_n_threads(backend, n_threads);
+         }
++
++        // Let the backend stop in the middle of a graph, not only between
++        // graphs. Set on every call, so a callback never outlives its data.
++        auto * fn_set_abort_callback = (ggml_backend_set_abort_callback_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback");
++        if (fn_set_abort_callback) {
++            fn_set_abort_callback(backend, abort_callback, abort_callback_data);
++        }
+     }
+ 
+     const bool t = (ggml_backend_sched_graph_compute(sched, graph) == GGML_STATUS_SUCCESS);
+@@ -2448,7 +2457,7 @@ static bool whisper_encode_internal(
+         }
+ 
+         if (!whisper_encode_external(wstate)) {
+-            if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
++            if (!ggml_graph_compute_helper(sched, gf, n_threads, true, abort_callback, abort_callback_data)) {
+                 return false;
+             }
+         } else {
+@@ -2492,7 +2501,7 @@ static bool whisper_encode_internal(
+             return false;
+         }
+ 
+-        if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
++        if (!ggml_graph_compute_helper(sched, gf, n_threads, true, abort_callback, abort_callback_data)) {
+             return false;
+         }
+     }
+@@ -2508,7 +2517,7 @@ static bool whisper_encode_internal(
+             return false;
+         }
+ 
+-        if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
++        if (!ggml_graph_compute_helper(sched, gf, n_threads, true, abort_callback, abort_callback_data)) {
+             return false;
+         }
+     }

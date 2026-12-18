@@ -82,12 +82,102 @@ What produces the gain:
   not the slow one.
 - **The gateway transcribes while you speak** (`DICTION_SEGMENTED_FINAL`) and sends live text
   (`DICTION_PREVIEW=chunked`), so the wait after a long dictation no longer grows with its length.
-- **Abandoned requests are aborted** in the engine instead of running to completion in front of the
-  next one.
+- **Abandoned requests are dropped** by the engine instead of running to completion in front of
+  the next one. In 0.2.0 that happened once the encoder had finished, which is most of the work;
+  from 0.2.1 it happens at once (below).
 
 Limits of these numbers: they are English read speech only; timings on the test machine vary by
 15–30% between runs; nothing was measured on more than 4 cores or on aarch64 hardware; and the
 streaming test used one recording.
+
+### Holding that speed (0.2.1)
+
+0.2.0 was fast on a server with nothing else to do and lost most of it as soon as another service
+wanted the processor. 0.2.1 is about keeping the speed: same models, same accuracy, same test
+machine, measured side by side with 0.2.0 on the same day.
+
+Engine time for one 11 s clip while other processes on the machine are busy:
+
+| Model           | Waiting threads              | Nothing else running | One busy process | Two busy processes |
+| --------------- | ---------------------------- | -------------------- | ---------------- | ------------------ |
+| Parakeet `q4_k` | spin (0.2.0)                 | 1.1 s                | 4.0 s            | 8.5 s              |
+| Parakeet `q4_k` | spin briefly, sleep (0.2.1)  | 1.2 s                | 1.6 s            | 2.3 s              |
+| Whisper `small` | spin (0.2.0)                 | 2.1 s                | 6 s              | 18–36 s            |
+| Whisper `small` | spin briefly, sleep (0.2.1)  | 2.2 s                | 3.2 s            | 4.4 s              |
+
+Six dictations (10 to 62 s) streamed to the keyboard gateway at speaking pace, average wait for
+the text after stopping:
+
+| Model           | Version | One busy process | Two busy processes |
+| --------------- | ------- | ---------------- | ------------------ |
+| Parakeet `q4_k` | 0.2.0   | 1.8 s            | 3.1 s              |
+| Parakeet `q4_k` | 0.2.1   | 1.0 s            | 1.4 s              |
+| Whisper `small` | 0.2.0   | 6.1 s            | 7.8 s              |
+| Whisper `small` | 0.2.1   | 3.2 s            | 3.9 s              |
+
+With nothing else running, the same six dictations repeated for 13 to 20 minutes averaged 0.6 s
+with Parakeet (0.2.0: 1.1 s) and 2.4 s with Whisper `small` (0.2.0: 3.4 s), with no trend from the
+first round to the last in either version.
+
+The 73 clips again, on an idle machine (which took about a third longer that day than for the table
+above):
+
+| Version and model                      | Word error rate | Median wait per clip | All 481 s of audio |
+| -------------------------------------- | --------------- | -------------------- | ------------------ |
+| 0.2.0, Parakeet TDT v3 `q4_k`          | 3.5%            | 0.62–0.65 s          | 54–56 s            |
+| 0.2.1, Parakeet TDT v3 `q4_k`          | 3.5%            | 0.65–0.70 s          | 59–61 s            |
+| 0.2.0, Whisper `small`, auto language  | 6.5%            | 1.96 s               | 172 s              |
+| 0.2.1, Whisper `small`, auto language  | 6.5%            | 1.36 s               | 136 s              |
+| 0.2.0, Whisper `small`, language set   | 6.5%            | 1.29 s               | 130 s              |
+| 0.2.1, Whisper `small`, language set   | 6.5%            | 1.40 s               | 140 s              |
+
+Every transcript in the 0.2.1 rows has the same word errors as its 0.2.0 row.
+
+What changed:
+
+- **Engine threads no longer spin while they wait for each other** for more than an instant
+  (`GOMP_SPINCOUNT=1000`). Spinning is the fastest choice when the engine has every core to itself
+  and the worst when it does not: each step of the network then waits for a thread that is not
+  running while the others burn the processor time it needs. This is the first table, and its
+  price is the last one: 5 to 10% more time per clip on an idle machine.
+- **A request nobody is waiting for stops at once.** When you stop dictating, the gateway cancels
+  the live-text request in flight, but stock whisper.cpp only notices at the end of the encoder,
+  and the final text waited behind it. A [source patch](./server/patches/0001-abort-mid-encode.patch)
+  lets the engine check between operations.
+- **Dictations go ahead of live text.** The shim queues requests itself: text you are waiting for
+  is never behind a preview, and a preview already running is dropped for it.
+- **Shorter stretches with Parakeet.** While you speak, the gateway transcribes each stretch of
+  speech that ends in a pause. For Parakeet the minimum stretch is now 4 s instead of 8 s, which
+  left 30% less to do after stopping and the same word errors on a 1665-word test (48 to 50
+  against 49). Whisper `small` made more errors with shorter stretches (99 to 104 against 85) and keeps
+  8 s.
+- **Whisper's automatic language detection no longer encodes the audio twice**
+  ([source patch](./server/patches/0002-whisper-detect-language-once.patch)). Auto-detect now
+  costs the same as a fixed language.
+- **Whisper's live text no longer stalls.** A live-text request is a few seconds of speech cut
+  off mid-sentence, and on some cuts Whisper retried its decoding up to five times: 4 to 10 s for
+  a request that normally takes 1 s, and no live text until it returned. Previews now get a single
+  pass. The first live text on one 62 s test recording went from 9 s to 2 s, and its longest
+  pause between updates from as much as 10 s to between 4 and 6 s. The final text still gets
+  every pass and has the same word errors.
+- **Memory and threads stay level.** Over a 20-minute session the 0.2.0 Parakeet engine grew from
+  27 to 33 threads and from 734 MB to 928 MB. It now holds 9 threads and about 550 MB.
+- **The service says how fast it is.** The Speech-to-Text Engine health check shows the recent
+  transcription speed and reports when other work is taking processor time from the engine, with
+  the share of the time its threads waited for a core. The log has one line per dictation.
+
+Tried and left out, because the brief was speed without losing accuracy: an AVX-512 build of
+Parakeet (14 to 22% faster, but 2 to 5 more word errors on each of three test sets), shorter
+stretches for Whisper, a shorter pause to end a stretch (7 more word errors in 1665), and an engine
+built without OpenMP (slower than either setting above when the machine is shared).
+
+Not fixed: with the language on auto-detect, a recording that holds only noise can keep a Whisper
+model busy for half a minute. Setting the language avoids it; Parakeet is not affected.
+
+Limits of these numbers: one 4-core virtual machine, English read speech, competing processes that
+do nothing but compute. A real server's other services also use memory bandwidth and disk, and a
+processor that is throttling for heat is slower whatever the software does. Nothing here was
+measured on aarch64 hardware or on a real StartOS server.
 
 ## Privacy / exposure notes
 

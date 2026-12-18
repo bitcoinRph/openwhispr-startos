@@ -9,7 +9,7 @@ export const inputSpec = InputSpec.of({
   language: Value.select({
     name: i18n('Spoken Language'),
     description: i18n(
-      'The language you dictate in. Whisper models transcribe faster with a fixed language, because auto-detect adds a detection pass to every recording. Parakeet detects the language itself and ignores this setting. A language chosen in the client app, for example in Diction, takes precedence.',
+      'The language you dictate in. If you always dictate in one language, choose it: a Whisper model can then no longer mistake a short recording or background noise for another language. Parakeet detects the language itself and ignores this setting. A language chosen in the client app, for example in Diction, takes precedence.',
     ),
     default: 'auto',
     values: languages,

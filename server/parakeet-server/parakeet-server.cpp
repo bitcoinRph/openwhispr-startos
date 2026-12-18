@@ -21,8 +21,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <functional>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -121,6 +125,62 @@ struct chunk_result {
     std::string text;
 };
 
+// Runs every transcription on one thread, in arrival order.
+//
+// httplib answers each connection on whichever of its pool threads is free.
+// Computing there gave every pool thread its own set of OpenMP workers and its
+// own allocator arena, each sized for the longest clip that thread had seen:
+// measured over 20 minutes of dictation, a 4-thread engine grew to 33 threads
+// and from 420 MB to 930 MB. One compute thread keeps one of each.
+class inference_worker {
+public:
+    inference_worker() : thread_([this] { loop(); }) {}
+
+    ~inference_worker() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_one();
+        thread_.join();
+    }
+
+    // Blocks the calling HTTP thread until `job` has run on the compute thread.
+    void run(std::function<void()> job) {
+        std::packaged_task<void()> task(std::move(job));
+        std::future<void> done = task.get_future();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            jobs_.push_back(std::move(task));
+        }
+        wake_.notify_one();
+        done.get();
+    }
+
+private:
+    void loop() {
+        for (;;) {
+            std::packaged_task<void()> task;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+                if (jobs_.empty()) {
+                    return;
+                }
+                task = std::move(jobs_.front());
+                jobs_.pop_front();
+            }
+            task();
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::deque<std::packaged_task<void()>> jobs_;
+    bool stopping_ = false;
+    std::thread thread_;
+};
+
 void send_error(httplib::Response & res, int status, const std::string & message) {
     res.status = status;
     res.set_content(json{{"error", message}}.dump(), "application/json");
@@ -146,8 +206,10 @@ int main(int argc, char ** argv) {
     fprintf(stderr, "system_info: n_threads = %d / %d | %s\n",
             params.n_threads, (int) std::thread::hardware_concurrency(), parakeet_print_system_info());
 
-    std::mutex inference_mutex;
+    inference_worker worker;
     httplib::Server svr;
+    // The pool only parses requests and waits; the compute thread does the work.
+    svr.new_task_queue = [] { return new httplib::ThreadPool(4); };
 
     svr.set_default_headers({{"Server", "parakeet-server"}});
 
@@ -185,50 +247,62 @@ int main(int argc, char ** argv) {
         const double duration_sec = (double) pcm.size() / kSampleRate;
         std::vector<chunk_result> chunks;
 
-        const auto t_start = std::chrono::steady_clock::now();
+        // 0 while it worked, else the HTTP status to answer with.
+        int failed = 0;
+        long long elapsed_ms = 0;
         if ((int) pcm.size() >= kMinSamples) {
-            std::lock_guard<std::mutex> lock(inference_mutex);
-
-            const std::vector<size_t> bounds = chunk_boundaries(pcm);
-            for (size_t c = 0; c + 1 < bounds.size(); c++) {
-                struct parakeet_full_params full_params = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
-                full_params.n_threads = params.n_threads;
-                // stop computing when the client has gone away
-                full_params.abort_callback = [](void * user_data) {
-                    return static_cast<const httplib::Request *>(user_data)->is_connection_closed();
-                };
-                full_params.abort_callback_user_data = (void *) &req;
-
-                const size_t n_samples = bounds[c + 1] - bounds[c];
-                if (parakeet_full(ctx, full_params, pcm.data() + bounds[c], (int) n_samples) != 0) {
-                    if (req.is_connection_closed()) {
-                        fprintf(stderr, "client disconnected, aborted processing\n");
-                        send_error(res, 499, "client disconnected");
-                    } else {
-                        send_error(res, 500, "failed to process audio");
-                    }
+            worker.run([&] {
+                // The client may have given up while this request waited its turn.
+                if (req.is_connection_closed()) {
+                    failed = 499;
                     return;
                 }
+                const auto t_start = std::chrono::steady_clock::now();
+                const std::vector<size_t> bounds = chunk_boundaries(pcm);
+                for (size_t c = 0; c + 1 < bounds.size(); c++) {
+                    struct parakeet_full_params full_params = parakeet_full_default_params(PARAKEET_SAMPLING_GREEDY);
+                    full_params.n_threads = params.n_threads;
+                    // stop computing when the client has gone away
+                    full_params.abort_callback = [](void * user_data) {
+                        return static_cast<const httplib::Request *>(user_data)->is_connection_closed();
+                    };
+                    full_params.abort_callback_user_data = (void *) &req;
 
-                std::string text;
-                const int n_segments = parakeet_full_n_segments(ctx);
-                for (int i = 0; i < n_segments; i++) {
-                    const std::string segment = trim(parakeet_full_get_segment_text(ctx, i));
-                    if (segment.empty()) {
-                        continue;
+                    const size_t n_samples = bounds[c + 1] - bounds[c];
+                    if (parakeet_full(ctx, full_params, pcm.data() + bounds[c], (int) n_samples) != 0) {
+                        failed = req.is_connection_closed() ? 499 : 500;
+                        return;
+                    }
+
+                    std::string text;
+                    const int n_segments = parakeet_full_n_segments(ctx);
+                    for (int i = 0; i < n_segments; i++) {
+                        const std::string segment = trim(parakeet_full_get_segment_text(ctx, i));
+                        if (segment.empty()) {
+                            continue;
+                        }
+                        if (!text.empty()) {
+                            text += " ";
+                        }
+                        text += segment;
                     }
                     if (!text.empty()) {
-                        text += " ";
+                        chunks.push_back({(double) bounds[c] / kSampleRate, (double) bounds[c + 1] / kSampleRate, text});
                     }
-                    text += segment;
                 }
-                if (!text.empty()) {
-                    chunks.push_back({(double) bounds[c] / kSampleRate, (double) bounds[c + 1] / kSampleRate, text});
-                }
-            }
+                elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t_start).count();
+            });
         }
-        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - t_start).count();
+        if (failed == 499) {
+            fprintf(stderr, "client disconnected, aborted processing\n");
+            send_error(res, 499, "client disconnected");
+            return;
+        }
+        if (failed != 0) {
+            send_error(res, failed, "failed to process audio");
+            return;
+        }
 
         std::string text;
         for (const auto & chunk : chunks) {

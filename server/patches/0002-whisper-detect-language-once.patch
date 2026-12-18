@@ -1,0 +1,38 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 576f475d..0999f1ff 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -7009,10 +7009,21 @@ int whisper_full_with_state(
+         }
+     }
+ 
++    // Language detection runs the encoder on the start of the audio, and the
++    // loop below would run it again on the very same window. Detect on the
++    // window this request asked for (not the one the previous request left
++    // behind in the state) and keep that encoder pass for the first iteration.
++    bool encoded_at_start = false;
++
+     // auto-detect language if not specified
+     if (params.language == nullptr || strlen(params.language) == 0 || strcmp(params.language, "auto") == 0 || params.detect_language) {
+         std::vector<float> probs(whisper_lang_max_id() + 1, 0.0f);
+ 
++        if (params.audio_ctx <= whisper_n_audio_ctx(ctx)) {
++            state->exp_n_audio_ctx = params.audio_ctx;
++            encoded_at_start = true;
++        }
++
+         if (params.encoder_begin_callback) {
+             if (params.encoder_begin_callback(ctx, state, params.encoder_begin_callback_user_data) == false) {
+                 WHISPER_LOG_ERROR("%s: encoder_begin_callback returned false - aborting\n", __func__);
+@@ -7234,7 +7245,10 @@ int whisper_full_with_state(
+         }
+ 
+         // encode audio features starting at offset seek
+-        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
++        if (encoded_at_start && seek == 0) {
++            // language detection has just encoded this window
++            encoded_at_start = false;
++        } else if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
+             WHISPER_LOG_ERROR("%s: failed to encode\n", __func__);
+             return -6;
+         }

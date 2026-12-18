@@ -113,10 +113,22 @@ describe('whisper engine', () => {
   })
 
   test('/health reports engine, language and threads', () => {
-    assert.deepEqual(
-      { ...shim.health },
-      { status: 'ok', model: 'base', engine: 'whisper', language: 'en', threads: 3, ready: true },
-    )
+    const { speed, ...rest } = shim.health
+    assert.deepEqual(rest, {
+      status: 'ok',
+      model: 'base',
+      engine: 'whisper',
+      language: 'en',
+      threads: 3,
+      ready: true,
+    })
+    assert.deepEqual(speed, {
+      jobs: 0,
+      realtimeFactor: null,
+      averageQueueMs: null,
+      waitingForCpu: 0,
+      queued: 0,
+    })
   })
 
   test('requires the bearer token', async () => {
@@ -307,5 +319,183 @@ describe('parakeet engine', () => {
     const reply = await shim.post('/v1/audio/transcriptions', {}, 3)
     assert.equal(reply.status, 200)
     assert.equal(shim.lastFields().audio_ctx, undefined)
+  })
+})
+
+describe('engine settings', () => {
+  const start = (shim) => shim.events().findLast((e) => e.event === 'start')
+
+  test('engine threads wait briefly for each other and then sleep', async () => {
+    const parakeet = await startShim('parakeet-tdt-0.6b-v3-q4_k')
+    const whisper = await startShim('base')
+    try {
+      assert.equal(start(parakeet).spin, '1000')
+      assert.equal(start(whisper).spin, '1000')
+    } finally {
+      parakeet.stop()
+      whisper.stop()
+    }
+  })
+
+  test('a spin setting from the environment is kept', async () => {
+    const shim = await startShim('base', { GOMP_SPINCOUNT: '5' })
+    try {
+      assert.equal(start(shim).spin, '5')
+    } finally {
+      shim.stop()
+    }
+  })
+
+  test('a wait policy from the environment is left to decide', async () => {
+    const shim = await startShim('base', { OMP_WAIT_POLICY: 'passive' })
+    try {
+      assert.equal(start(shim).spin, null)
+    } finally {
+      shim.stop()
+    }
+  })
+})
+
+describe('live-text previews', () => {
+  const PREVIEW = '/preview/v1/audio/transcriptions'
+  const FINAL = '/v1/audio/transcriptions'
+
+  test('Whisper decodes a preview once and a dictation with its retries', async () => {
+    const shim = await startShim('base')
+    try {
+      assert.equal((await shim.post(PREVIEW, {}, 2)).status, 200)
+      assert.equal(shim.lastFields().temperature_inc, '0')
+      assert.equal((await shim.post(FINAL, {}, 2)).status, 200)
+      assert.equal(shim.lastFields().temperature_inc, undefined)
+    } finally {
+      shim.stop()
+    }
+  })
+
+  test('Parakeet previews are sent as they are', async () => {
+    const shim = await startShim('parakeet-tdt-0.6b-v3-q4_k')
+    try {
+      assert.equal((await shim.post(PREVIEW, {}, 2)).status, 200)
+      assert.equal(shim.lastFields().temperature_inc, undefined)
+    } finally {
+      shim.stop()
+    }
+  })
+})
+
+describe('engine queue', () => {
+  let shim
+  before(async () => {
+    shim = await startShim('parakeet-tdt-0.6b-v3-q4_k')
+  })
+  after(() => shim.stop())
+
+  const PREVIEW = '/preview/v1/audio/transcriptions'
+  const FINAL = '/v1/audio/transcriptions'
+  // What the engine saw since `from`, as "request:<prompt>" / "reply:<text>" / "aborted".
+  const seen = (from) =>
+    shim
+      .events()
+      .slice(from)
+      .map((e) => (e.event === 'request' ? `request:${e.fields.prompt}` : e.event === 'reply' ? `reply:${e.text}` : e.event))
+  const text = (reply) => JSON.parse(reply.body).text
+
+  test('gives the engine one request at a time', async () => {
+    const from = shim.events().length
+    const replies = await Promise.all(
+      ['a', 'b', 'c'].map((name) => shim.post(FINAL, { prompt: `wait:200:${name}` }, 2)),
+    )
+    assert.deepEqual(replies.map((r) => r.status), [200, 200, 200])
+    const order = seen(from)
+    assert.equal(order.length, 6)
+    for (let i = 0; i < order.length; i += 2) {
+      assert.match(order[i], /^request:/)
+      assert.match(order[i + 1], /^reply:/)
+    }
+  })
+
+  test('serves the preview route like the transcription route', async () => {
+    const reply = await shim.post(PREVIEW, { prompt: 'say:live text' }, 2)
+    assert.equal(reply.status, 200)
+    assert.equal(text(reply), 'live text')
+    assert.equal((await shim.post(PREVIEW, {}, 2, {})).status, 401)
+  })
+
+  test('runs a waiting dictation before a waiting preview', async () => {
+    const from = shim.events().length
+    const busy = shim.post(FINAL, { prompt: 'wait:500:busy' }, 2)
+    await sleep(150)
+    const preview = shim.post(PREVIEW, { prompt: 'say:preview' }, 2)
+    await sleep(100)
+    const dictation = shim.post(FINAL, { prompt: 'say:dictation' }, 2)
+    assert.equal(text(await dictation), 'dictation')
+    assert.equal(text(await preview), 'preview')
+    await busy
+    assert.deepEqual(
+      seen(from).filter((e) => e.startsWith('request:')),
+      ['request:wait:500:busy', 'request:say:dictation', 'request:say:preview'],
+    )
+  })
+
+  test('a dictation displaces a preview the engine is working on', async () => {
+    const from = shim.events().length
+    const preview = shim.post(PREVIEW, { prompt: 'wait:4000:preview' }, 2)
+    await sleep(200)
+    const started = Date.now()
+    const dictation = await shim.post(FINAL, { prompt: 'say:dictation' }, 2)
+    assert.equal(text(dictation), 'dictation')
+    assert.ok(Date.now() - started < 2000, 'the dictation waited for the preview')
+    assert.equal((await preview).status, 503)
+    assert.ok(seen(from).includes('aborted'))
+  })
+
+  test('never starts a request whose client hung up while it waited', async () => {
+    const from = shim.events().length
+    const busy = shim.post(FINAL, { prompt: 'wait:700:busy' }, 2)
+    await sleep(150)
+    const body = new FormData()
+    body.append('file', new Blob([wav(1)]), 'audio.wav')
+    body.append('prompt', 'say:abandoned')
+    const request = new Request(shim.base + FINAL, { method: 'POST', body })
+    const payload = Buffer.from(await request.arrayBuffer())
+    const req = http.request({
+      host: '127.0.0.1',
+      port: shim.port,
+      path: FINAL,
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        'content-type': request.headers.get('content-type'),
+        'content-length': payload.length,
+      },
+    })
+    req.on('error', () => {})
+    req.end(payload)
+    await sleep(200)
+    req.destroy()
+    await busy
+    assert.equal(text(await shim.post(FINAL, { prompt: 'say:next' }, 2)), 'next')
+    assert.equal(seen(from).includes('request:say:abandoned'), false)
+  })
+
+  test('reports how fast the engine has been', async () => {
+    const { speed } = await fetch(`${shim.base}/health`).then((r) => r.json())
+    assert.ok(speed.jobs >= 6)
+    assert.equal(typeof speed.realtimeFactor, 'number')
+    assert.equal(typeof speed.averageQueueMs, 'number')
+    assert.ok(speed.waitingForCpu >= 0 && speed.waitingForCpu < 1)
+    assert.equal(speed.queued, 0)
+  })
+
+  test('a request survives an engine crash, and so does one that arrives during the restart', async () => {
+    const crashed = shim.post(FINAL, { prompt: 'die-once' }, 2)
+    await sleep(400)
+    const during = shim.post(FINAL, { prompt: 'say:during the restart' }, 2)
+    const [first, second] = await Promise.all([crashed, during])
+    assert.equal(first.status, 200)
+    assert.equal(text(first), 'fake transcript')
+    assert.equal(second.status, 200)
+    assert.equal(text(second), 'during the restart')
+    assert.equal(shim.events().filter((e) => e.event === 'start').length, 2)
   })
 })

@@ -1,7 +1,49 @@
+import { z } from '@start9labs/start-sdk'
 import { i18n } from './i18n'
 import { sdk } from './sdk'
 import { storeJson } from './fileModels/store.json'
 import { gatewayPort, webPort } from './utils'
+
+// The part of the shim's /health reply the dashboard reports.
+const engineSpeed = z.object({
+  speed: z.object({
+    // seconds of audio per second of computing, over the last 30 requests
+    realtimeFactor: z.number().positive(),
+    // share of the time the engine's threads waited for a free CPU core
+    waitingForCpu: z.number(),
+  }),
+})
+
+// From this share on, the dashboard says other work is slowing the engine.
+// It is 0 on an idle server; one other busy process on a four-core machine
+// measured 0.24.
+const waitingWorthReporting = 0.1
+
+// What the engine health check says once the server is listening: how fast
+// recent dictations ran, or that other work on the server is slowing them.
+// Null until there is a measurement, and on any error, so that this can only
+// ever add detail to the health check and never fail it.
+const speedMessage = async (): Promise<string | null> => {
+  try {
+    const res = await fetch(`http://localhost:${webPort}/health`, {
+      signal: AbortSignal.timeout(2000),
+    })
+    const parsed = engineSpeed.safeParse(await res.json())
+    if (!parsed.success) return null
+    const { realtimeFactor, waitingForCpu } = parsed.data.speed
+    return waitingForCpu >= waitingWorthReporting
+      ? i18n(
+          'The transcription server is ready, but other work on this server is taking processor time from it: during recent dictations the engine waited ${share}% of the time for a free processor core. Dictation is slower while that lasts.',
+          { share: Math.round(waitingForCpu * 100) },
+        )
+      : i18n(
+          'The transcription server is ready. Recent dictations were transcribed ${speed} times faster than real time.',
+          { speed: Math.round(realtimeFactor * 10) / 10 },
+        )
+  } catch {
+    return null
+  }
+}
 
 export const main = sdk.setupMain(async ({ effects }) => {
   console.info(i18n('Starting OpenWhispr STT Server'))
@@ -49,6 +91,22 @@ export const main = sdk.setupMain(async ({ effects }) => {
     // Send the text so far while the user is still talking, for clients that
     // ask for it (the Diction app's "Live text" setting).
     DICTION_PREVIEW: 'chunked',
+    // Live-text requests go to their own path on the shim, which is how the
+    // shim knows nobody is waiting on them: a dictation's final text is never
+    // queued behind one.
+    DICTION_PREVIEW_URL: `http://localhost:${webPort}/preview`,
+    DICTION_PREVIEW_AUTH: `Bearer ${token}`,
+  }
+  if (model.startsWith('parakeet-')) {
+    // The gateway ends a segment at the first pause after this much speech
+    // (8 s unless told otherwise). Parakeet transcribes 4 s pieces as well as
+    // 8 s ones: 50 and 49 word errors in 1665 words, with the same
+    // punctuation. Less audio is then left to transcribe when the user stops
+    // (0.67 s of work instead of 0.94 s on the same recordings), and a
+    // dictation that ends in a pause is usually finished before the tap.
+    // Whisper needs the longer pieces: 4 s cost it 14 more errors in the same
+    // 1665 words and more computing, so it keeps the gateway's own value.
+    gatewayEnv.DICTION_SEGMENT_MIN_MS = '4000'
   }
   if (store?.llmBaseUrl && store?.llmModel) {
     // LLM_PROMPT is left unset on purpose. The gateway's own cleanup prompt
@@ -78,13 +136,21 @@ export const main = sdk.setupMain(async ({ effects }) => {
       },
       ready: {
         display: i18n('Speech-to-Text Engine'),
-        fn: () =>
-          sdk.healthCheck.checkPortListening(effects, webPort, {
-            successMessage: i18n(
-              'The transcription server is listening. On first start, transcription begins once the speech model finishes downloading.',
-            ),
-            errorMessage: i18n('The transcription server is not ready'),
-          }),
+        fn: async () => {
+          const listening = await sdk.healthCheck.checkPortListening(
+            effects,
+            webPort,
+            {
+              successMessage: i18n(
+                'The transcription server is listening. On first start, transcription begins once the speech model finishes downloading.',
+              ),
+              errorMessage: i18n('The transcription server is not ready'),
+            },
+          )
+          if (listening.result !== 'success') return listening
+          const message = await speedMessage()
+          return message ? { ...listening, message } : listening
+        },
       },
       requires: [],
     })

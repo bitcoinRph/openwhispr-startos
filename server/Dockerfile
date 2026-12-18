@@ -15,6 +15,18 @@ RUN git clone --depth 1 --branch ${WHISPER_CPP_TAG} https://github.com/ggml-org/
 COPY parakeet-server/ /src/examples/parakeet-server/
 RUN echo 'add_subdirectory(parakeet-server)' >> /src/examples/CMakeLists.txt
 
+# Two small changes to the pinned source (server/patches/, each explained in
+# server/README.md):
+#   0001  an abandoned request stops computing at once instead of at the end
+#         of the encoder, so the final text no longer waits for a live-text
+#         request nobody will read;
+#   0002  Whisper's language detection and the transcription share one encoder
+#         pass instead of running it twice.
+# `git apply` fails the build if a new whisper.cpp tag moves the code under
+# them, which is the moment to check whether upstream has fixed it.
+COPY patches/ /tmp/patches/
+RUN for patch in /tmp/patches/*.patch; do git -C /src apply --verbose "$patch" || exit 1; done
+
 # GGML_NATIVE=OFF builds a portable CPU baseline instead of detecting the build
 # host's features. Two reasons this is required, not just nice-to-have:
 #   1. aarch64: ggml's native detection emits a self-contradictory -march
@@ -22,10 +34,17 @@ RUN echo 'add_subdirectory(parakeet-server)' >> /src/examples/CMakeLists.txt
 #   2. x86_64: a -march=native binary built on a modern CI runner can use AVX-512
 #      and SIGILL on the user's older StartOS CPU (e.g. low-power N100/Celeron).
 # The baseline still uses AVX2 and FMA on x86_64 and NEON on aarch64.
+#
+# CPPHTTPLIB_THREAD_POOL_COUNT: the engines' HTTP library defaults to at least
+# eight connection threads, and each one that ever runs a transcription keeps
+# its own set of compute threads and its own memory arena for the life of the
+# process. The shim sends one request at a time, so two are enough (the second
+# takes a new request while an abandoned one is still stopping).
 RUN cmake -S /src -B /src/build \
       -DCMAKE_BUILD_TYPE=Release \
       -DBUILD_SHARED_LIBS=OFF \
       -DWHISPER_BUILD_TESTS=OFF \
+      -DCMAKE_CXX_FLAGS=-DCPPHTTPLIB_THREAD_POOL_COUNT=2 \
       -DGGML_NATIVE=OFF && \
     cmake --build /src/build --target whisper-server parakeet-server -j"$(nproc)"
 

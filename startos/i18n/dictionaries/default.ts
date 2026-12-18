@@ -44,9 +44,11 @@ const dict = {
 
   // actions/setLanguage.ts
   'Spoken Language': 28,
-  'The language you dictate in. Whisper models transcribe faster with a fixed language, because auto-detect adds a detection pass to every recording. Parakeet detects the language itself and ignores this setting. A language chosen in the client app, for example in Diction, takes precedence.': 29,
+  'The language you dictate in. If you always dictate in one language, choose it: a Whisper model can then no longer mistake a short recording or background noise for another language. Parakeet detects the language itself and ignores this setting. A language chosen in the client app, for example in Diction, takes precedence.': 29,
   'Set Spoken Language': 30,
   'Choose the language you dictate in, or let the model detect it': 31,
+  'The transcription server is ready. Recent dictations were transcribed ${speed} times faster than real time.': 33,
+  'The transcription server is ready, but other work on this server is taking processor time from it: during recent dictations the engine waited ${share}% of the time for a free processor core. Dictation is slower while that lasts.': 34,
 } as const
 
 /**
