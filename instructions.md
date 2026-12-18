@@ -103,8 +103,10 @@ transcript.
   balance; `large-v3-turbo` is the most accurate but takes several times longer than the recording
   itself on a small server. A service updated from an earlier version keeps the
   model it had and shows a task offering the switch.
-- **Language** (**Set Spoken Language**, Whisper models only). Whisper is faster with a fixed
-  language than with auto-detect. A language selected in the Diction app takes precedence.
+- **Language** (**Set Spoken Language**, Whisper models only). Choose your language if you dictate
+  in one; leave auto-detect if you switch between several. Auto-detect costs no extra time, but a
+  fixed language cannot be guessed wrong on a short or noisy recording. A language selected in the
+  Diction app takes precedence.
 - **Long dictations.** The keyboard gateway transcribes each stretch of speech as soon as you pause,
   so when you stop only the last few seconds are left to do. The wait no longer grows with the
   length of the recording.
@@ -113,3 +115,14 @@ transcript.
   section) when you have it configured.
 - **Processor.** The engine uses every physical core, up to 8. Transcription speed scales with the
   speed of your server's CPU; no GPU is used.
+- **When the server is busy.** Transcription shares the processor with everything else on your
+  server. While another service is working hard, dictation takes longer; it returns to full speed
+  when that work ends. The **Speech-to-Text Engine** health check on the service page shows how
+  fast recent dictations were transcribed (for example "12.4 times faster than real time") and
+  says so when other work on the server is taking processor time from the engine, with the share
+  of the time the engine spent waiting for a free processor core. The service logs have one line
+  per dictation with its length and how long the engine took.
+- **Whisper and background noise.** With the language on auto-detect, a recording that contains
+  only noise can keep a Whisper model busy for half a minute, because it guesses a language from
+  the noise and tries to write it down. Choosing your language in **Set Spoken Language** (or in
+  the Diction app) avoids this. Parakeet is not affected.

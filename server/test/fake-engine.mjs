@@ -11,7 +11,11 @@ const port = Number(args[args.indexOf('--port') + 1])
 const record = (entry) =>
   fs.appendFileSync(process.env.FAKE_ENGINE_LOG, JSON.stringify(entry) + '\n')
 
-record({ event: 'start', args })
+record({
+  event: 'start',
+  args,
+  spin: process.env.GOMP_SPINCOUNT ?? null,
+})
 
 function formFields(body, contentType) {
   const boundary = '--' + /boundary=(.+)$/.exec(contentType)[1]
@@ -36,12 +40,21 @@ http
       res.on('close', () => {
         if (!res.writableFinished) record({ event: 'aborted' })
       })
-      // A prompt of "slow" holds the reply so a test can hang up first; a
-      // prompt starting with "say:" sets the transcript.
-      const delay = fields.prompt === 'slow' ? 5000 : 0
-      const text = fields.prompt?.startsWith('say:') ? fields.prompt.slice(4) : 'fake transcript'
+      // A prompt of "slow" holds the reply so a test can hang up first,
+      // "wait:<ms>:<text>" holds it for that long, and a prompt starting with
+      // "say:" sets the transcript. "die-once" kills the engine the first
+      // time it is seen, the way a crash would, and answers after that.
+      const prompt = fields.prompt ?? ''
+      if (prompt === 'die-once' && !fs.readFileSync(process.env.FAKE_ENGINE_LOG, 'utf8').includes('"died"')) {
+        record({ event: 'died' })
+        process.exit(1)
+      }
+      const wait = /^wait:(\d+):(.*)$/.exec(prompt)
+      const delay = prompt === 'slow' ? 5000 : wait ? Number(wait[1]) : 0
+      const text = wait ? wait[2] : prompt.startsWith('say:') ? prompt.slice(4) : 'fake transcript'
       setTimeout(() => {
         if (res.destroyed) return
+        record({ event: 'reply', text })
         if (fields.response_format === 'text') {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
           res.end(text)

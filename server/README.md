@@ -16,7 +16,11 @@ The shim picks the engine from the model id (`parakeet-…` → `parakeet-server
   `{"text": "..."}`
 - **whisper.cpp-style API**: `POST /inference` (for clients that speak whisper.cpp's native API,
   e.g. the OpenWhispr desktop app's LAN mode); every field the client sends reaches the engine
-- **Health**: `GET /health` (unauthenticated) — `{status, model, engine, language, threads, ready}`
+- **Health**: `GET /health` (unauthenticated) — `{status, model, engine, language, threads, ready,
+  speed}`. `speed` is the engine's record over the last 30 requests: `realtimeFactor` (seconds of
+  audio per second of computing), `waitingForCpu` (the share of the time the engine's threads were
+  ready to run but had to wait for a processor core: 0 on an idle server, 0.24 measured with one
+  other busy process on four cores), `averageQueueMs`, `queued` and `jobs`
 - **Mobile PWA recorder** at `/` — record in Safari/Chrome, transcribe, copy
 - **Automatic model download**: fetches the selected GGML model from HuggingFace into `MODELS_DIR`
   on first start
@@ -38,7 +42,42 @@ All transcription runs locally — audio never leaves the machine.
   language skips it. A request's own `language` wins unless it is empty or `auto`.
 - **Abandoned requests stop computing.** When a client disconnects mid-transcription the shim drops
   the engine request and the engine aborts, so a cancelled live-text request does not delay the
-  next one.
+  next one. Stock whisper.cpp only notices the disconnect once the encoder has finished, which is
+  most of the work; [patch 0001](./patches/0001-abort-mid-encode.patch) lets the compute backend
+  check after every operation. On an 11 s dictation with live text, the text after the user stops
+  went from 1.6 s to 0.9 s with nothing else changed. The engine logs `failed to encode` when it
+  stops this way; next to `client disconnected` or a preview being dropped, that line is the abort
+  working, not a fault.
+- **One request at a time, dictations first.** The engine computes one request at a time, so the
+  shim queues them itself. A dictation's text is never queued behind live-text previews (the
+  gateway sends those to `POST /preview/v1/audio/transcriptions`, the same API under a path that
+  marks them), a preview the engine is working on is dropped when a dictation arrives, a request
+  whose client has gone is never started, and a request that arrives while the engine is
+  restarting waits for it instead of failing.
+- **A level footprint.** The engines' HTTP library starts at least eight connection threads, and
+  each one that ever ran a transcription kept its own compute threads and memory arena. Over a
+  20-minute session Parakeet grew from 27 to 33 threads and from 734 MB to 928 MB. Both engines
+  are now built with two connection threads, and `parakeet-server` computes on one dedicated
+  thread: 9 threads and 546 MB from the first round to the last.
+- **Graceful on a busy server.** The engine's threads meet after every step of the network, and by
+  default a thread that arrives early spins while it waits. With every core given to the engine,
+  that collapses as soon as anything else on the machine wants a core: one other busy process made
+  an 11 s clip take 4.0 s instead of 1.1 s with Parakeet and 6 s instead of 2.1 s with Whisper
+  `small`, and two made it take 8.5 s and 18 to 36 s. The shim starts both engines with
+  `GOMP_SPINCOUNT=1000` (spin briefly, then sleep): 1.2 s, 1.6 s and 2.3 s for Parakeet and 2.2 s,
+  3.2 s and 4.4 s for Whisper in the same three cases. The price is up to a tenth more time on an
+  idle machine. Never spinning (`0`) cost Whisper half again when idle, and 3000 or more gave the
+  protection back. Set `GOMP_SPINCOUNT` or `OMP_WAIT_POLICY` yourself to override.
+- **A direct measure of contention.** After each request the shim reads how long the engine's
+  threads ran and how long they waited for a core (`/proc/<pid>/task/*/schedstat`). `/health`
+  reports the share as `speed.waitingForCpu`, the log says so when it passes 10%, and each
+  dictation gets one log line with its length, engine time and queue time.
+- **Whisper detects the language without a second encoder pass.** With `auto`, stock whisper.cpp
+  encodes the start of the audio to detect the language and then encodes the same window again to
+  transcribe it; with a persistent server it also sizes the first pass by the previous request's
+  audio context. [Patch 0002](./patches/0002-whisper-detect-language-once.patch) detects on the
+  current request's window and keeps that pass. Auto now costs the same as a fixed language; it
+  was 40–60% slower, and 2.7 times slower for a short clip that followed a long one.
 - **Warm start.** The engine transcribes a second of silence before `/health` reports ready, so
   the first real request does not pay for one-time allocations.
 - **Clean transcripts (Whisper, OpenAI route).** Whisper answers a clip with no speech with a label
@@ -59,6 +98,14 @@ All transcription runs locally — audio never leaves the machine.
 | `OW_THREADS`     | physical cores, max 8 | Engine thread count (`WHISPER_THREADS` is still accepted)                       |
 | `OW_AUDIO_CTX`   | `auto`         | `auto` sizes Whisper's audio context per clip; `full` always encodes 30 s              |
 | `MODEL_BASE_URL` | HuggingFace    | Where `ggml-<model>.bin` is downloaded from                                            |
+| `GOMP_SPINCOUNT` | `1000`         | How long engine threads spin before sleeping; passed through when set (so is `OMP_WAIT_POLICY`) |
+
+## Source patches
+
+The engines are built from the pinned whisper.cpp tag with the two patches in
+[`patches/`](./patches), applied in name order by the Dockerfile. Both are described above. `git
+apply` stops the build when a new tag no longer matches them; check then whether upstream has made
+the same change before porting the patch.
 
 ## Build & run
 

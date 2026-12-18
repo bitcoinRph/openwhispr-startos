@@ -58,6 +58,11 @@ const MODEL_BASE_URL =
 // whisper-server does on its own.
 const AUDIO_CTX_MODE = (process.env.OW_AUDIO_CTX || "auto").trim();
 
+// The Diction gateway is pointed here for the text it shows while the user is
+// still speaking (DICTION_PREVIEW_URL in startos/main.ts). Same request, same
+// reply; the path only tells the queue that nobody is waiting on this one.
+const PREVIEW_PREFIX = "/preview";
+
 const MAX_BODY_BYTES = 100 * 1024 * 1024; // 413 above this
 const INFERENCE_TIMEOUT_MS = 300000;
 const DOWNLOAD_PROGRESS_EVERY_BYTES = 50 * 1024 * 1024;
@@ -100,6 +105,39 @@ function resolveThreads() {
 
 const THREADS = resolveThreads();
 
+// One line for the log: which CPU this is and which of the instruction sets
+// the engine can use it reports. The first thing to look at when a server
+// transcribes slower than expected.
+function describeCpu() {
+  const model = os.cpus()[0] ? os.cpus()[0].model.trim() : "unknown CPU";
+  let features = "";
+  try {
+    const info = fs.readFileSync("/proc/cpuinfo", "utf8");
+    const flags = new Set((/^(?:flags|Features)\s*:\s*(.*)$/m.exec(info) || ["", ""])[1].split(/\s+/));
+    const wanted = ["avx2", "fma", "f16c", "avx_vnni", "avx512f", "avx512_vnni", "asimd", "asimddp", "sve"];
+    features = wanted.filter((flag) => flags.has(flag)).join(" ");
+  } catch {}
+  return `${model}, ${os.availableParallelism()} logical CPUs${features ? `, ${features}` : ""}`;
+}
+
+// The engine's threads meet at a barrier after every step of the network. By
+// default a thread that arrives early spins while it waits. That is the
+// fastest thing to do on an idle machine and the worst on a busy one: every
+// barrier then waits for a thread that is not running while the others burn
+// the CPU it needs. With all four cores given to the engine, one other busy
+// process on the server made an 11 s clip take 4.0 s instead of 1.1 s with
+// Parakeet and 6 s instead of 2.1 s with Whisper small; two made it take
+// 8.5 s and 18 to 36 s. A short spin followed by sleeping measured 1.2 s,
+// 1.6 s and 2.3 s for Parakeet and 2.2 s, 3.2 s and 4.4 s for Whisper in the
+// same three cases: up to a tenth slower with the machine to itself, and no
+// collapse when it is shared. Never spinning costs half again on an idle
+// machine, and longer spins give the protection away.
+function engineEnv() {
+  const env = { ...process.env };
+  if (!env.GOMP_SPINCOUNT && !env.OMP_WAIT_POLICY) env.GOMP_SPINCOUNT = "1000";
+  return env;
+}
+
 if (!TOKEN) {
   console.error("FATAL: OW_TOKEN is required");
   process.exit(1);
@@ -124,6 +162,90 @@ const state = {
 let engineChild = null;
 let warmingUp = false;
 let shuttingDown = false;
+
+// --- Speed record ---
+
+// What the engine has done lately, so a slowdown shows up in /health, in the
+// log and on the StartOS dashboard instead of only in how the keyboard feels.
+// Two figures over the last 30 requests: how many seconds of audio the engine
+// transcribed per second of computing, and what share of the time its threads
+// were ready to run but had to wait for a CPU core. The second comes from the
+// kernel's own accounting and is the direct sign of other work on the server
+// taking the processor: it was 0 on an idle four-core machine, and 0.24 and
+// 0.47 with one and two other busy processes.
+const SPEED_WINDOW = 30;
+const WAITING_WARN_SHARE = 0.1;
+const WAITING_WARN_EVERY_MS = 10 * 60 * 1000;
+
+const speed = {
+  jobs: 0,
+  recent: [], // last jobs: { audioSec, engineMs, queueMs, runNs, waitNs }
+  lastWarnAt: 0,
+};
+
+function resetSpeed() {
+  speed.recent = [];
+}
+
+// Nanoseconds the engine's threads have spent running and waiting for a CPU
+// since it started ("run wait timeslices" in each thread's schedstat), or
+// null where the kernel does not keep them.
+function engineCpuTimes() {
+  if (!engineChild) return null;
+  try {
+    const dir = `/proc/${engineChild.pid}/task`;
+    let runNs = 0;
+    let waitNs = 0;
+    for (const tid of fs.readdirSync(dir)) {
+      const [run, wait] = fs.readFileSync(`${dir}/${tid}/schedstat`, "utf8").split(" ");
+      runNs += Number(run);
+      waitNs += Number(wait);
+    }
+    return Number.isFinite(runNs + waitNs) ? { runNs, waitNs } : null;
+  } catch {
+    return null;
+  }
+}
+
+function recordSpeed(audioSec, engineMs, queueMs, cpu) {
+  speed.jobs++;
+  speed.recent.push({ audioSec, engineMs, queueMs, runNs: cpu ? cpu.runNs : 0, waitNs: cpu ? cpu.waitNs : 0 });
+  if (speed.recent.length > SPEED_WINDOW) speed.recent.shift();
+  const share = waitingShare();
+  if (
+    speed.recent.length >= 5 &&
+    share >= WAITING_WARN_SHARE &&
+    Date.now() - speed.lastWarnAt > WAITING_WARN_EVERY_MS
+  ) {
+    speed.lastWarnAt = Date.now();
+    log(
+      `other work on this server is taking the processor from the engine: over the last ` +
+        `${speed.recent.length} requests its threads waited ${Math.round(share * 100)}% of the time for a free core`,
+    );
+  }
+}
+
+// 0 means the engine got a core whenever it wanted one; 0.5 means its
+// threads spent as long waiting for a core as running on one.
+function waitingShare() {
+  const runNs = speed.recent.reduce((sum, job) => sum + job.runNs, 0);
+  const waitNs = speed.recent.reduce((sum, job) => sum + job.waitNs, 0);
+  return runNs + waitNs > 0 ? waitNs / (runNs + waitNs) : 0;
+}
+
+function speedReport() {
+  const audioSec = speed.recent.reduce((sum, job) => sum + job.audioSec, 0);
+  const engineMs = speed.recent.reduce((sum, job) => sum + job.engineMs, 0);
+  const queueMs = speed.recent.reduce((sum, job) => sum + job.queueMs, 0);
+  return {
+    jobs: speed.jobs,
+    // seconds of audio transcribed per second of engine time, last 30 requests
+    realtimeFactor: engineMs > 0 ? Math.round((audioSec * 10000) / engineMs) / 10 : null,
+    averageQueueMs: speed.recent.length ? Math.round(queueMs / speed.recent.length) : null,
+    waitingForCpu: Math.round(waitingShare() * 100) / 100,
+    queued: queue.length + (active ? 1 : 0),
+  };
+}
 
 function log(msg, extra) {
   const suffix = extra ? ` ${JSON.stringify(extra)}` : "";
@@ -229,6 +351,7 @@ function spawnEngine(restartDelayMs = 2000) {
   log(`starting ${ENGINE_BIN} ${engineArgs().join(" ")}`);
   engineChild = spawn(ENGINE_BIN, engineArgs(), {
     stdio: ["ignore", "inherit", "inherit"],
+    env: engineEnv(),
   });
   engineChild.on("error", (err) => {
     log(`${ENGINE_BIN} spawn error: ${err.message}`);
@@ -236,6 +359,7 @@ function spawnEngine(restartDelayMs = 2000) {
   engineChild.on("exit", (code, signal) => {
     engineChild = null;
     state.ready = false;
+    resetSpeed();
     if (shuttingDown) return;
     state.status = "starting_engine";
     const delay = Math.min(restartDelayMs, 30000);
@@ -483,7 +607,9 @@ function inferenceRequest(wavBuffer, fields, signal) {
         );
       },
     );
-    req.on("error", (err) => reject(new Error(`${ENGINE_BIN} request failed: ${err.message}`)));
+    req.on("error", (err) =>
+      reject(new Error(`${ENGINE_BIN} request failed: ${err.message}`, { cause: err })),
+    );
     req.on("timeout", () => {
       req.destroy();
       reject(new Error(`${ENGINE_BIN} request timed out`));
@@ -491,6 +617,112 @@ function inferenceRequest(wavBuffer, fields, signal) {
     req.write(body);
     req.end();
   });
+}
+
+// --- Engine queue ---
+
+// The engine computes one request at a time. Requests wait here instead of
+// inside the engine, which buys four things: a request whose client has gone
+// is never started; a dictation's text is never queued behind live-text
+// previews; a request that arrives while the engine is restarting waits for
+// it instead of failing; and the engine only ever serves one connection, so
+// it does not grow a set of worker threads and a memory arena per connection.
+const ENGINE_WAIT_MS = 30000;
+const ENGINE_LOST = new Set(["ECONNREFUSED", "ECONNRESET", "EPIPE"]);
+
+const queue = [];
+let active = null;
+
+class QueueError extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+// job: { wav, fields, preview, abort: AbortController }
+// Resolves with { result, queueMs, engineMs, cpu }; rejects when the client went
+// away, a dictation displaced the preview, or the engine stayed down.
+function enqueue(job) {
+  return new Promise((resolve, reject) => {
+    Object.assign(job, { resolve, reject, enqueuedAt: Date.now() });
+    queue.push(job);
+    // Text the user is waiting for outranks a preview that is already running.
+    if (!job.preview && active && active.preview) {
+      active.displaced = true;
+      active.abort.abort();
+    }
+    pump();
+  });
+}
+
+function nextJob() {
+  const index = queue.findIndex((job) => !job.preview);
+  return queue.splice(index === -1 ? 0 : index, 1)[0];
+}
+
+async function waitForEngine(job) {
+  const deadline = Date.now() + ENGINE_WAIT_MS;
+  while (!state.ready) {
+    if (job.abort.signal.aborted) throw new QueueError(499, "client went away");
+    if (state.status !== "starting_engine" || Date.now() > deadline) {
+      throw new QueueError(503, `transcription unavailable: ${state.status}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+async function runJob(job) {
+  for (let attempt = 1; ; attempt++) {
+    await waitForEngine(job);
+    if (job.abort.signal.aborted) throw new QueueError(499, "client went away");
+    job.startedAt = Date.now();
+    job.cpuBefore = engineCpuTimes();
+    try {
+      return await inferenceRequest(job.wav, job.fields, job.abort.signal);
+    } catch (err) {
+      if (job.abort.signal.aborted) {
+        throw new QueueError(job.displaced ? 503 : 499, job.displaced ? "displaced by a dictation" : "client went away");
+      }
+      // The engine died under this request. It is restarted on its own, so
+      // give the request one more go on the new process.
+      if (attempt === 1 && ENGINE_LOST.has(err.cause && err.cause.code)) {
+        log(`${ENGINE_BIN} dropped a request (${err.message}); retrying once it is back`);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+async function pump() {
+  if (active) return;
+  while (queue.length > 0) {
+    const job = nextJob();
+    if (job.abort.signal.aborted) {
+      job.reject(new QueueError(499, "client went away"));
+      continue;
+    }
+    active = job;
+    try {
+      const result = await runJob(job);
+      const cpuAfter = engineCpuTimes();
+      job.resolve({
+        result,
+        queueMs: job.startedAt - job.enqueuedAt,
+        engineMs: Date.now() - job.startedAt,
+        cpu:
+          job.cpuBefore && cpuAfter
+            ? { runNs: cpuAfter.runNs - job.cpuBefore.runNs, waitNs: cpuAfter.waitNs - job.cpuBefore.waitNs }
+            : null,
+      });
+    } catch (err) {
+      job.reject(err);
+    } finally {
+      active = null;
+    }
+  }
 }
 
 // --- Request body collection ---
@@ -524,10 +756,12 @@ function sendBody(res, statusCode, contentType, body) {
   res.end(body);
 }
 
-// Shared by both routes: read the upload, convert it, run the engine.
+// Shared by every route: read the upload, convert it, run the engine.
 // Returns the engine's reply, or null when a response has already been sent.
-async function transcribe(req, res, pickFields) {
-  if (!state.ready) {
+async function transcribe(req, res, pickFields, { preview = false } = {}) {
+  // A model that is still downloading can take minutes; an engine that is
+  // starting takes seconds, and the queue waits for it.
+  if (!state.ready && state.status !== "starting_engine") {
     sendJson(res, 503, {
       error: `transcription unavailable: ${state.status} (model "${MODEL}" may still be downloading)`,
     });
@@ -552,15 +786,27 @@ async function transcribe(req, res, pickFields) {
     if (!res.writableFinished) abort.abort();
   });
   try {
-    const started = Date.now();
     const wav = await convertToWav(parsed.file.content);
-    const result = await inferenceRequest(wav, fields, abort.signal);
-    log(
-      `transcribed ${wavDurationSeconds(wav).toFixed(1)}s of audio in ${Date.now() - started}ms`,
-    );
+    const audioSec = wavDurationSeconds(wav);
+    const { result, queueMs, engineMs, cpu } = await enqueue({ wav, fields, preview, abort });
+    if (result.statusCode === 200) recordSpeed(audioSec, engineMs, queueMs, cpu);
+    // One line per dictation, not one per preview: live text asks about once
+    // a second for as long as the user is speaking.
+    if (!preview) {
+      const rate = engineMs > 0 ? `, ${((audioSec * 1000) / engineMs).toFixed(1)}x realtime` : "";
+      log(
+        `transcribed ${audioSec.toFixed(1)}s of audio in ${engineMs}ms` +
+          `${queueMs >= 50 ? ` after ${queueMs}ms in the queue` : ""}${rate}`,
+      );
+    }
     return { ...result, fields };
   } catch (err) {
-    if (abort.signal.aborted) return null;
+    if (res.destroyed || res.writableEnded) return null;
+    if (err instanceof QueueError) {
+      if (err.statusCode === 499) return null; // nobody is listening
+      sendJson(res, err.statusCode, { error: err.message });
+      return null;
+    }
     log(`transcription failed: ${err.message}`);
     sendJson(res, 500, { error: err.message });
     return null;
@@ -600,8 +846,9 @@ function cleanTranscript(body, responseFormat) {
 }
 
 // OpenAI-compatible route: a fixed set of fields and response formats.
-async function handleTranscription(req, res) {
-  const result = await transcribe(req, res, (fields) => {
+// `preview` marks the gateway's live-text requests (see PREVIEW_PREFIX).
+async function handleTranscription(req, res, preview = false) {
+  const pickFields = (fields) => {
     const responseFormat = (fields["response_format"] || "json").toLowerCase();
     if (!["json", "verbose_json", "text"].includes(responseFormat)) {
       sendJson(res, 400, {
@@ -615,7 +862,8 @@ async function handleTranscription(req, res) {
       temperature: fields["temperature"],
       response_format: responseFormat,
     };
-  });
+  };
+  const result = await transcribe(req, res, pickFields, { preview });
   if (!result) return;
   if (result.statusCode !== 200) {
     sendJson(res, 502, { error: `${ENGINE_BIN} returned ${result.statusCode}: ${result.body}` });
@@ -660,7 +908,7 @@ const server = http.createServer((req, res) => {
   const pathname = (req.url || "/").split("?")[0];
 
   if (req.method === "GET" && pathname === "/health") {
-    sendJson(res, 200, state);
+    sendJson(res, 200, { ...state, speed: speedReport() });
     return;
   }
   if (req.method === "GET" && Object.prototype.hasOwnProperty.call(STATIC_FILES, pathname)) {
@@ -678,6 +926,10 @@ const server = http.createServer((req, res) => {
     (pathname === "/v1/audio/transcriptions" || pathname === "/audio/transcriptions")
   ) {
     handleTranscription(req, res);
+    return;
+  }
+  if (req.method === "POST" && pathname === `${PREVIEW_PREFIX}/v1/audio/transcriptions`) {
+    handleTranscription(req, res, true);
     return;
   }
   if (req.method === "POST" && pathname === "/inference") {
@@ -713,6 +965,7 @@ server.listen(PORT, () => {
   log(
     `listening on :${PORT} (model=${MODEL}, engine=${ENGINE}, threads=${THREADS}, language=${LANGUAGE})`,
   );
+  log(`cpu: ${describeCpu()}`);
   downloadModel()
     .then(() => spawnEngine())
     .catch((err) => {
