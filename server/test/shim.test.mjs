@@ -113,7 +113,18 @@ describe('whisper engine', () => {
   })
 
   test('/health reports engine, language and threads', () => {
-    const { speed, ...rest } = shim.health
+    const { speed, editing, ...rest } = shim.health
+    assert.deepEqual(editing, {
+      model: null,
+      modelReachable: null,
+      problem: null,
+      byRule: 0,
+      byModel: 0,
+      failed: 0,
+      cleaned: 0,
+      cleanupsDiscarded: 0,
+      averageMs: null,
+    })
     assert.deepEqual(rest, {
       status: 'ok',
       model: 'base',
@@ -497,5 +508,283 @@ describe('engine queue', () => {
     assert.equal(second.status, 200)
     assert.equal(text(second), 'during the restart')
     assert.equal(shim.events().filter((e) => e.event === 'start').length, 2)
+  })
+})
+
+// --- Voice editing: the route the Diction gateway uses as its "LLM" ---
+
+const EDIT = '[openwhispr:edit]'
+const EDIT_SELECTED = '[openwhispr:edit-selected]'
+const CURSOR = '\u2038'
+// Long enough that a model is asked for the change, not for the whole text again.
+const PAGE = 'The hall is booked and the food is ordered. '.repeat(10)
+
+// The pinned gateway's cleanup prompt, read from its source when it is checked out.
+const gatewaySource = path.join(here, '..', '..', 'diction', 'gateway', 'llm.go')
+const STOCK_CLEANUP = fs.existsSync(gatewaySource)
+  ? [...(/DefaultPromptCleanup = ((?:\s*"(?:[^"\\]|\\.)*"\s*\+?)+)/.exec(fs.readFileSync(gatewaySource, 'utf8'))?.[1] ?? '').matchAll(/"((?:[^"\\]|\\.)*)"/g)]
+      .map((part) => JSON.parse(`"${part[1]}"`))
+      .join('')
+  : 'You are a transcript cleanup tool. Fix grammar. Return only the corrected transcript, nothing else.'
+
+// A chat request as the gateway's callLLM sends it.
+const chat = (base, system, user, headers) =>
+  fetch(`${base}/llm/v1/chat/completions`, {
+    method: 'POST',
+    headers: headers ?? { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'openwhispr-editor',
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+      temperature: 0,
+      max_completion_tokens: 512,
+    }),
+  }).then(async (response) => ({
+    status: response.status,
+    how: response.headers.get('x-openwhispr-edit'),
+    body: await response.json().catch(() => null),
+  }))
+const answer = (reply) => reply.body?.choices?.[0]?.message?.content
+
+// A stand-in for the user's own model server (Ollama, Open WebUI, llama.cpp).
+async function startModelServer({ prefix = '/v1', key = null, models = ['llama3.2:3b'], reply }) {
+  const requests = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (chunk) => (body += chunk))
+    req.on('end', () => {
+      const send = (status, json) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(json))
+      }
+      if (!req.url.startsWith(prefix)) return send(404, { error: 'not found' })
+      if (key && req.headers.authorization !== `Bearer ${key}`) return send(401, { error: 'unauthorized' })
+      if (req.method === 'GET' && req.url === `${prefix}/models`) return send(200, { data: models.map((id) => ({ id })) })
+      if (req.method === 'POST' && req.url === `${prefix}/chat/completions`) {
+        const request = JSON.parse(body)
+        requests.push({ authorization: req.headers.authorization, request })
+        if (!models.includes(request.model)) return send(404, { error: { message: `model "${request.model}" not found` } })
+        const content = reply(request)
+        return send(200, { choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] })
+      }
+      send(404, { error: 'not found' })
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { url: `http://127.0.0.1:${server.address().port}`, requests, stop: () => server.close() }
+}
+
+async function editingHealth(shim, settled = (e) => e.modelReachable !== null) {
+  let editing = null
+  for (let i = 0; i < 60; i++) {
+    editing = (await fetch(`${shim.base}/health`).then((r) => r.json())).editing
+    if (settled(editing)) break
+    await sleep(100)
+  }
+  return editing
+}
+
+describe('voice editing without a language model', () => {
+  let shim
+  before(async () => {
+    shim = await startShim('base')
+  })
+  after(() => shim.stop())
+
+  test('requires the bearer token', async () => {
+    const reply = await chat(shim.base, EDIT, `Text: Hello world${CURSOR}\nInstruction: Delete world.`, {
+      'content-type': 'application/json',
+    })
+    assert.equal(reply.status, 401)
+  })
+
+  test('an edit that names its change is done at once, in the shape the gateway reads', async () => {
+    const reply = await chat(shim.base, EDIT, `Text: See you on Monday.${CURSOR}\nInstruction: Change Monday to Friday.`)
+    assert.equal(reply.status, 200)
+    assert.equal(reply.how, 'command')
+    assert.equal(answer(reply), 'See you on Friday.')
+    assert.equal(reply.body.choices[0].finish_reason, 'stop')
+  })
+
+  test('a selection is replaced by what was said over it', async () => {
+    const reply = await chat(
+      shim.base,
+      EDIT_SELECTED,
+      'Text: Monday\nInstruction: Tuesday.\nContext before: See you on \nContext after:  at ten.',
+    )
+    assert.equal(reply.status, 200)
+    assert.equal(answer(reply), 'Tuesday')
+  })
+
+  test('an edit that needs judgement fails cleanly instead of typing the instruction', async () => {
+    const reply = await chat(shim.base, EDIT, `Text: See you on Monday.${CURSOR}\nInstruction: Make it more formal.`)
+    assert.equal(reply.status, 422)
+    assert.equal(reply.body.error.type, 'edit_not_applied')
+  })
+
+  test('cleanup hands the dictation back unchanged', async () => {
+    const reply = await chat(shim.base, 'You are a transcript cleanup tool. Fix grammar.', 'so um hello there\n\n(Language: en)')
+    assert.equal(reply.status, 200)
+    assert.equal(answer(reply), 'so um hello there')
+  })
+
+  test('anything else has no answer, and a body that is not JSON is refused', async () => {
+    assert.equal((await chat(shim.base, 'Suggest 2-3 concise alternative phrasings.', 'Selected: hi')).status, 503)
+    const bad = await fetch(`${shim.base}/llm/v1/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${TOKEN}` },
+      body: 'not json',
+    })
+    assert.equal(bad.status, 400)
+  })
+
+  test('/health counts the edits', async () => {
+    const editing = await editingHealth(shim, () => true)
+    assert.equal(editing.model, null)
+    assert.equal(editing.byRule, 2)
+    assert.equal(editing.failed, 1)
+    assert.equal(typeof editing.averageMs, 'number')
+  })
+})
+
+describe('voice editing with a language model', () => {
+  let shim
+  let model
+  before(async () => {
+    model = await startModelServer({
+      key: 'secret-key',
+      reply: (request) => {
+        const system = request.messages[0].content
+        if (system.includes('FIND:')) return 'FIND: on Monday\nREPLACE: on Thursday'
+        if (system.startsWith('You rewrite')) return 'Dear Sam, I look forward to seeing you on Monday.'
+        const said = request.messages.at(-1).content
+        // A model that hands back the gateway prompt's own example, as small ones do.
+        if (said.includes('pharmacy')) return 'Can you write me a quick email to Tom?'
+        if (said.includes('<transcript>')) return '<transcript>\nSo, hello there.\n</transcript>\n\nTone: neutral'
+        return 'something else'
+      },
+    })
+    shim = await startShim('base', { OW_LLM_BASE_URL: `${model.url}/v1`, OW_LLM_MODEL: 'llama3.2:3b', OW_LLM_API_KEY: 'secret-key' })
+  })
+  after(() => {
+    shim.stop()
+    model.stop()
+  })
+
+  test('the model is found and reported', async () => {
+    const editing = await editingHealth(shim)
+    assert.equal(editing.model, 'llama3.2:3b')
+    assert.equal(editing.modelReachable, true)
+    assert.equal(editing.problem, null)
+  })
+
+  test('an edit the rules can do never reaches the model', async () => {
+    const before = model.requests.length
+    const reply = await chat(shim.base, EDIT, `Text: See you on Monday.${CURSOR}\nInstruction: Change Monday to Friday.`)
+    assert.equal(answer(reply), 'See you on Friday.')
+    assert.equal(model.requests.length, before)
+  })
+
+  test('an edit about one spot is asked for as a change and applied here', async () => {
+    const reply = await chat(shim.base, EDIT, `Text: ${PAGE}See you on Monday. Bring cake.${CURSOR}\nInstruction: Move it to the day after Wednesday.`)
+    assert.equal(reply.status, 200)
+    assert.equal(reply.how, 'model')
+    assert.equal(answer(reply), `${PAGE}See you on Thursday. Bring cake.`)
+    const sent = model.requests.at(-1)
+    assert.equal(sent.authorization, 'Bearer secret-key')
+    assert.equal(sent.request.model, 'llama3.2:3b')
+    assert.ok(sent.request.max_completion_tokens <= 200)
+  })
+
+  test('an edit of the whole text is asked for as a rewrite', async () => {
+    const reply = await chat(shim.base, EDIT, `Text: See you on Monday.${CURSOR}\nInstruction: Make it more formal.`)
+    assert.equal(reply.how, 'model-rewrite')
+    assert.equal(answer(reply), 'Dear Sam, I look forward to seeing you on Monday.')
+  })
+
+  test("cleanup is asked for in the shim's own words, with the dictation fenced off", async () => {
+    const reply = await chat(shim.base, STOCK_CLEANUP, 'so um hello there\n\n(Language: en)')
+    assert.equal(reply.how, 'model-cleanup')
+    assert.equal(answer(reply), 'So, hello there.')
+    const sent = model.requests.at(-1).request
+    assert.equal(sent.model, 'llama3.2:3b')
+    assert.ok(!sent.messages[0].content.includes('email to Tom'))
+    assert.equal(sent.messages.at(-1).content, '<transcript>\nso um hello there\n</transcript>\n\n(Language: en)')
+  })
+
+  test('a cleanup that is not the dictation tidied is dropped, and the dictation returned', async () => {
+    const reply = await chat(shim.base, STOCK_CLEANUP, 'what time does the pharmacy close on sundays')
+    assert.equal(reply.status, 200)
+    assert.equal(reply.how, 'unchanged')
+    assert.equal(answer(reply), 'what time does the pharmacy close on sundays')
+    const editing = await editingHealth(shim)
+    assert.equal(editing.cleaned, 1)
+    assert.equal(editing.cleanupsDiscarded, 1)
+  })
+
+  test('anything else is forwarded as the gateway wrote it, with the model name and key', async () => {
+    const reply = await chat(shim.base, 'Suggest 2-3 concise alternative phrasings.', 'Selected: hi')
+    assert.equal(answer(reply), 'something else')
+    const sent = model.requests.at(-1)
+    assert.equal(sent.authorization, 'Bearer secret-key')
+    assert.equal(sent.request.model, 'llama3.2:3b')
+    assert.equal(sent.request.messages[0].content, 'Suggest 2-3 concise alternative phrasings.')
+  })
+})
+
+describe('voice editing when the model cannot be used', () => {
+  test('a wrong API key is reported, and rule edits still work', async () => {
+    const model = await startModelServer({ key: 'right-key', reply: () => 'x' })
+    const shim = await startShim('base', { OW_LLM_BASE_URL: `${model.url}/v1`, OW_LLM_MODEL: 'llama3.2:3b', OW_LLM_API_KEY: 'wrong' })
+    try {
+      const editing = await editingHealth(shim)
+      assert.equal(editing.modelReachable, false)
+      assert.equal(editing.problem, 'unauthorized')
+      const ruled = await chat(shim.base, EDIT, `Text: See you on Monday.${CURSOR}\nInstruction: Change Monday to Friday.`)
+      assert.equal(answer(ruled), 'See you on Friday.')
+      const judged = await chat(shim.base, EDIT, `Text: See you on Monday.${CURSOR}\nInstruction: Make it more formal.`)
+      assert.equal(judged.status, 422)
+    } finally {
+      shim.stop()
+      model.stop()
+    }
+  })
+
+  test('a model the server does not have is reported', async () => {
+    const model = await startModelServer({ models: ['mistral:7b'], reply: () => 'x' })
+    const shim = await startShim('base', { OW_LLM_BASE_URL: `${model.url}/v1`, OW_LLM_MODEL: 'llama3.2:3b' })
+    try {
+      assert.equal((await editingHealth(shim)).problem, 'model_missing')
+    } finally {
+      shim.stop()
+      model.stop()
+    }
+  })
+
+  test('nothing listening at the address is reported', async () => {
+    // A port that was just closed: nothing answers there.
+    const closed = await startModelServer({ reply: () => 'x' })
+    closed.stop()
+    const shim = await startShim('base', { OW_LLM_BASE_URL: `${closed.url}/v1`, OW_LLM_MODEL: 'llama3.2:3b' })
+    try {
+      assert.equal((await editingHealth(shim)).problem, 'unreachable')
+    } finally {
+      shim.stop()
+    }
+  })
+
+  test('an address without its path is completed (/api for Open WebUI)', async () => {
+    const model = await startModelServer({ prefix: '/api', reply: () => 'FIND: on Monday\nREPLACE: on Thursday' })
+    const shim = await startShim('base', { OW_LLM_BASE_URL: model.url, OW_LLM_MODEL: 'llama3.2:3b' })
+    try {
+      assert.equal((await editingHealth(shim)).modelReachable, true)
+      const reply = await chat(shim.base, EDIT, `Text: ${PAGE}See you on Monday.${CURSOR}\nInstruction: Move it to the day after Wednesday.`)
+      assert.equal(answer(reply), `${PAGE}See you on Thursday.`)
+    } finally {
+      shim.stop()
+      model.stop()
+    }
   })
 })

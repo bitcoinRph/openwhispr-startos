@@ -30,14 +30,6 @@ const dict = {
   'Select Speech Model': 19,
   'Choose which local speech recognition model to use for transcription': 20,
 
-  // actions/configureLlmCleanup.ts
-  'LLM Base URL': 21,
-  'OpenAI-compatible endpoint of your local LLM, e.g. your Ollama service: http://<ollama-host>:11434/v1. Leave empty to disable cleanup.': 22,
-  'LLM Model': 23,
-  'Model name to use for cleanup, e.g. llama3.2 or qwen2.5. Must already be pulled in Ollama.': 24,
-  'Configure AI Cleanup (optional)': 25,
-  'Route dictation cleanup through a local LLM such as Ollama. When set, the Diction keyboard can polish transcripts without any cloud service.': 26,
-
   // init/initializeService.ts
   'Retrieve your API token to use the web recorder, iOS Shortcuts, and API clients': 27,
   'Switch to the Parakeet model for much faster dictation in English and 24 other European languages': 32,
@@ -49,6 +41,33 @@ const dict = {
   'Choose the language you dictate in, or let the model detect it': 31,
   'The transcription server is ready. Recent dictations were transcribed ${speed} times faster than real time.': 33,
   'The transcription server is ready, but other work on this server is taking processor time from it: during recent dictations the engine waited ${share}% of the time for a free processor core. Dictation is slower while that lasts.': 34,
+
+  // actions/configureLlmCleanup.ts
+  'Voice Editing': 35,
+  'Makes the edit mode of the Diction keyboard work with this server. Spoken corrections are applied at once and need no AI model: "change Monday to Tuesday", "delete the last sentence", "I meant sale", or the words said again correctly. Turn this off to go back to the behaviour before version 0.3.0.': 36,
+  'AI Model Address (optional)': 37,
+  'Address of an OpenAI-compatible language model on your own network. It is used for instructions that need one, such as "make this more formal", and for the dictation cleanup of the Diction app. Ollama: http://<ollama-address>:11434/v1. Open WebUI: http://<open-webui-address>:8080/api, together with an API key. Leave empty to use voice editing without a model.': 38,
+  'The address must start with http:// or https://': 39,
+  'AI Model Name': 40,
+  'The model to use, written exactly as the model server lists it, for example llama3.2:3b. It must already be downloaded on that server.': 41,
+  'API Key (optional)': 42,
+  'Only for a model server that asks for a key, such as Open WebUI (Settings > Account > API Keys). Ollama on its own needs none.': 43,
+  'Configure AI Editing and Cleanup': 44,
+  'Voice editing for the Diction keyboard, and the optional language model on your own network that it and dictation cleanup can use. Nothing leaves your network.': 45,
+
+  // main.ts (voice editing health check)
+  'Voice editing is not ready': 46,
+  'Ready. Spoken corrections are applied at once, without an AI model: "change Monday to Tuesday", "delete the last sentence", or the words said again correctly. For instructions such as "make this more formal", add a model with the action Configure AI Editing and Cleanup.': 47,
+  'Checking the AI model': 48,
+  'Ready. Spoken corrections are applied at once; other instructions and dictation cleanup go to ${model}.': 49,
+  'Spoken corrections still work; instructions that need the AI model, and dictation cleanup, do not.': 50,
+  'The AI model server at ${address} refused the request: the API key is missing or wrong. Enter it with the action Configure AI Editing and Cleanup.': 51,
+  'The address ${address} answers, but not as an OpenAI-compatible model server. Check the path: for Ollama it ends in /v1, for Open WebUI in /api.': 52,
+  'The AI model server at ${address} has no model named ${model}. Check the name with the action Configure AI Editing and Cleanup; the service logs list the models it has.': 53,
+  'The certificate of ${address} is not trusted from inside this service. Use the http:// address of the model server.': 54,
+  'The AI model server at ${address} cannot be reached. Check the address and that the server is running.': 55,
+  'The AI model server at ${address} answered with an error. The service logs have the details.': 56,
+  'The built-in voice editor is switched off in the action Configure AI Editing and Cleanup.': 57,
 } as const
 
 /**

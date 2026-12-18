@@ -30,10 +30,12 @@ OpenWhispr desktop / Open WebUI ──REST──> :8081
 - **`gateway`** — pinned [`ghcr.io/omachala/diction-gateway`](https://github.com/omachala/diction)
   image (MIT). Speaks the Diction iOS keyboard's WebSocket streaming protocol and forwards audio to
   the local engine (`CUSTOM_BACKEND_URL=http://localhost:8081`, auth header held server-side).
-  Optional LLM cleanup can point at a local Ollama (`LLM_BASE_URL`/`LLM_MODEL`).
+  Its text features (voice editing, cleanup) ask an "LLM" for the result; from 0.3.0 that is the
+  shim (`LLM_BASE_URL=http://localhost:8081/llm/v1`), which edits by rule and passes on to the
+  user's own model only what needs one. See [Voice editing](#voice-editing-030).
 - **`startos/`** — the package definition: manifest (two images), two daemons with health checks,
   two interfaces (Web Recorder UI + Keyboard API), token generation on install, and actions
-  (Get API Credentials, Select Speech Model, Set Spoken Language, Configure AI Cleanup).
+  (Get API Credentials, Select Speech Model, Set Spoken Language, Configure AI Editing and Cleanup).
 
 All transcription runs locally with open GGML models — NVIDIA Parakeet TDT v3 or OpenAI Whisper —
 downloaded once from HuggingFace into the service volume. Audio never leaves the server.
@@ -179,6 +181,88 @@ do nothing but compute. A real server's other services also use memory bandwidth
 processor that is throttling for heat is slower whatever the software does. Nothing here was
 measured on aarch64 hardware or on a real StartOS server.
 
+## Voice editing (0.3.0)
+
+The Diction keyboard has an edit button: put the cursor in a text (or select part of it), tap, and
+say what should change. Before 0.3.0 that button did nothing on this package. Reproduced with the
+pinned gateway, the shim and a real engine:
+
+| Gateway's LLM setting (0.2.1)                 | What the app got for a spoken edit                                         |
+| --------------------------------------------- | -------------------------------------------------------------------------- |
+| none (the default)                            | capability `llm: false`; the spoken instruction came back as plain dictation |
+| a model server that wants an API key (Open WebUI) or is unreachable | `{"text":"","mode":"edit","status":"failed"}`; the package had no API-key field |
+| a model that answers                          | the edit, after the model retyped the whole text                           |
+
+In the gateway an edit is purely a job for a language model: it sends the text and the spoken
+instruction to `LLM_BASE_URL` and returns what comes back. 0.3.0 makes the shim that "LLM". The
+gateway is unchanged and always has an answer to give:
+
+1. **Rules first** ([server/shim/editor.js](./server/shim/editor.js)). Most spoken corrections name
+   their change: replace, delete, capitalise, insert, punctuate, "I meant sale", or the sentence
+   simply said again. Those are carried out by string matching (exact words, then sound-alike words,
+   then approximate alignment of re-spoken words to the text) in about 2 ms, with no model.
+2. **The user's model for the rest**, if one is configured: instructions that need judgement
+   ("make it more formal"). A short text is rewritten; for a long text the model is asked for the
+   change alone (`FIND:`/`REPLACE:` lines), so a page of text is not retyped at 8 words a second.
+   Its answer is checked before it is applied.
+3. **Otherwise nothing changes.** An instruction that is understood by neither is refused; the text
+   stays as it was. The rules never type an instruction into the text as if it were dictation.
+
+Measured on 4 cores. Instructions were written by people who had not seen the rules, in four sets
+of 60 (45 that name their change, 15 that need judgement); each set was scored once on first
+contact and then used to improve the rules, so only the first-contact column says how the rules do
+on phrasing nobody tuned for.
+
+| Rules alone, 45 instructions that name their change | First contact: right / wrong / refused | Now: right / wrong / refused |
+| ---------------------------------------------------- | -------------------------------------- | ---------------------------- |
+| Set 1                                                | 32 / 3 / 10                            | 45 / 0 / 0                   |
+| Set 2                                                | 17 / 5 / 23                            | 45 / 0 / 0                   |
+| Set 3                                                | 23 / 6 / 16                            | 42 / 0 / 3                   |
+| Set 4 (against the finished rules)                   | 27 / 4 / 14                            | 39 / 0 / 6                   |
+
+So expect a little over half of freely phrased corrections to be done by rule, and on first
+contact with new phrasing roughly one in ten to come out wrong; every wrong answer found was
+traced to a cause and fixed, but new phrasings will find new ones. Of the 60 judgement
+instructions, the rules on first contact wrongly answered 5; now 1 (a sentence that reads as
+re-dictation).
+
+With a small model attached (Llama 3.2 3B, Q4_K_M, llama.cpp, same 4 cores), edits right and
+finished inside the gateway's 20 s limit:
+
+| 60 instructions per set (53 in the development set) | Gateway's prompt straight to the model (0.2.1 with a working model) | 0.3.0 |
+| ---------------------------------------------------- | ------------------------------------------------------------------- | ----- |
+| Development set                                      | 33, median 5.6 s                                                    | 52, median 2 ms |
+| Set 1                                                | 41, median 2.9 s                                                    | 58, median 2 ms |
+| Set 2                                                | 39, median 2.4 s                                                    | 57, median 3 ms |
+| Set 3                                                | 42, median 2.9 s                                                    | 55, median 3 ms |
+| Set 4                                                | 35, median 2.7 s                                                    | 54, median 5 ms |
+| All 293                                              | 190                                                                 | 276 |
+
+The gain is in the instructions that name their change (done by rule, at once and exactly) and in
+long texts (the model alone overran 20 s on them). On the 70 judgement instructions the two are
+level, 57 right each, at a median of 2.7 to 4.6 s per set: there the model is the limit, and a
+larger model will do better than this one. Retyping a page still overruns: splitting 880 characters
+into paragraphs took this model 30 s, so that edit fails on either path. The 0.3.0 figures are from
+after the rules had been improved on these sets; on set 4's first run with the model 0.3.0 scored
+51, because its check on a model's answer refused two good shortenings ("boil it down"), which is
+fixed, and two edits timed out while another job was using the processor.
+
+**Cleanup is checked too.** Routing the gateway's model requests through the shim showed what a
+small model does with the gateway's own cleanup prompt, which carries an example sentence inside
+its text. Of 24 dictations cleaned by Llama 3.2 3B, 13 came back as that example ("Can you write me
+a quick email to Tom?") instead of what was said, 7 came back changed into something else, and 4
+came back tidied. The shim now asks for a cleanup in a form a small model follows and checks the
+answer against the dictation: 22 of the same 24 came back tidied (one with a wrong word, "my cat"
+as "your cat"), and the other 2 were returned exactly as dictated because the model's answer did
+not keep the words. An answer that is not the dictation tidied is never passed on.
+
+Limits: the rules read English instructions only (saying a sentence again works in any language;
+other instructions in other languages go to the model). An edit cannot leave a selection empty,
+because the gateway treats an empty answer as a failure. Everything above was measured against the
+gateway's protocol with synthesised and scripted input, on one virtual machine, with one model; it
+was not tested with the Diction app itself or on a StartOS server. In the app, **Writing Tools**
+has to be switched on for the edit button to send anything.
+
 ## Privacy / exposure notes
 
 - The engine API (`:8081`) requires `Authorization: Bearer <token>` for all transcription endpoints.
@@ -207,9 +291,10 @@ Notes:
   [v16.1](https://github.com/omachala/diction/releases/tag/v16.1)) instead of the amd64-only upstream
   container image, so the StartOS package can publish both x86_64 and aarch64 artifacts.
 - The gateway fails the `/v1/text/*` routes closed: with `AUTH_ENABLED` unset it answers
-  `403 text_routes_closed` unless `TEXT_ROUTES_OPEN` is set. [main.ts](./startos/main.ts) sets it only
-  alongside a configured AI-cleanup LLM, because the gateway registers those routes solely when one is
-  set. Transcription (`/v1/audio/*`) is unaffected by that guard.
+  `403 text_routes_closed` unless `TEXT_ROUTES_OPEN` is set. [main.ts](./startos/main.ts) sets it
+  whenever the gateway has an "LLM" to ask, which from 0.3.0 is always unless voice editing is switched
+  off with no model configured. The routes are as exposed as the rest of the gateway: LAN, Tailscale
+  and Tor only. Transcription (`/v1/audio/*`) is unaffected by that guard.
 - Gateway pairing (QR + key rotation) defaults to `optional`, so keyless requests from the Diction app
   are still accepted. The gateway runs as root and writes its key to `/data/gateway-keys.json`; the
   gateway subcontainer mounts no volume, so that key lives on the container's ephemeral filesystem and

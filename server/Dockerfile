@@ -67,7 +67,7 @@ COPY --from=mwader/static-ffmpeg:7.1.1 /ffmpeg /usr/local/bin/ffmpeg
 
 COPY --from=whisper-build /src/build/bin/whisper-server /usr/local/bin/whisper-server
 COPY --from=whisper-build /src/build/bin/parakeet-server /usr/local/bin/parakeet-server
-COPY shim/server.js /app/server.js
+COPY shim/server.js shim/editor.js /app/
 COPY web/ /app/web/
 
 ENV PORT=8081 \

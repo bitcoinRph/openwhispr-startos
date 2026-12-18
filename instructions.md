@@ -82,15 +82,60 @@ Bind the Shortcut to the Action Button or Back Tap, dictate, then paste into any
 - **Anything that speaks the OpenAI transcription API**: `POST <Web Recorder address>/v1/audio/transcriptions`
   with `Authorization: Bearer <token>` and a multipart `file` field.
 
-## 6. Optional: AI cleanup with your local Ollama
+## 6. Voice editing and AI cleanup
 
-If you run Ollama on StartOS, run the **Configure AI Cleanup (optional)** action and enter your
-Ollama endpoint (e.g. `http://<ollama-host>:11434/v1`) and a model name (e.g. `llama3.2`). The
-Diction keyboard's "enhance" mode will then polish transcripts using your local LLM — still no cloud.
-Cleanup fixes grammar and punctuation, removes filler words and applies your custom words. A
-question you dictate stays a question: the model is told to clean it, never to answer it. If a
-cleanup comes back with a quarter of your words missing, it is discarded and you get the plain
-transcript.
+**Voice editing** is how you fix text without retyping it. In the Diction app turn on **Writing
+Tools**, then in any text field put the cursor in (or select) what you want changed, tap the
+keyboard's edit button and say the correction. It works out of the box; nothing needs configuring.
+
+What you can say, in English, with no AI model involved (the answer comes back in about a second):
+
+- **Replace**: "change Monday to Friday", "swap the red one for the blue one", "it should say
+  Thursday, not Tuesday", "put quarter to four where it says half past three", "everywhere it says
+  Jess make it Jessica".
+- **Correct a misheard word**: "I meant sale", "the name is spelled Sean", or just the right words.
+- **Say it again**: repeat the sentence or the few words the way you wanted them. The service finds
+  the stretch of text you are correcting and replaces it, keeping the capital letter and the full
+  stop where they were.
+- **Delete**: "delete the last sentence", "scrap the last four words", "take milk off the list",
+  "cut the middle sentence".
+- **Capitals**: "capitalise new zealand", "put no glass bottles in all caps", "make that lower case".
+- **Insert**: "add see you soon at the end", "put please before send", "add insect repellent to the
+  list".
+- **Punctuation**: "put a comma after rains", "make it a question", "end it with an exclamation
+  mark".
+- **With text selected**: say what should be there instead ("half past seven"), or a command about
+  the selection ("all caps", "make that the 3rd of March instead").
+
+If the service does not understand an instruction, the text is left exactly as it was: nothing is
+typed and nothing is guessed. Rephrase, or connect a model for the instructions that need one.
+
+**Instructions that need judgement** ("make it more formal", "shorten this", "fix the grammar",
+"translate to Spanish", instructions in other languages) need a language model. This is optional
+and uses only a model on your own network:
+
+1. Run the action **Configure AI Editing and Cleanup**.
+2. **Address**: your model server. For Ollama on StartOS `http://ollama.startos:11434/v1`; for Open
+   WebUI its address followed by `/api`. If you leave the path off, the service tries `/v1` and
+   `/api` itself.
+3. **Model**: the model's name exactly as the server lists it, for example `llama3.2:3b`.
+4. **API key**: only if the server asks for one. Open WebUI does (Settings → Account → API keys);
+   Ollama does not.
+
+The **Voice Editing** health check then shows whether the model answers, and if not, why (wrong
+address, missing API key, no model by that name). A small model is enough because the service only
+asks it for what its own rules cannot do: a 3B model that fits in 2–3 GB of memory handled most
+such instructions in testing. Larger models follow instructions more reliably and are slower; an
+edit has to finish within about 20 seconds or the keyboard gives up on it.
+
+**AI cleanup** uses the same model. With one connected, the Diction keyboard's "enhance" mode
+polishes transcripts: it fixes grammar and punctuation, removes filler words and applies your
+custom words. A question you dictate stays a question: the model is told to clean it, never to
+answer it. If a cleanup comes back with a quarter of your words missing, it is discarded and you
+get the plain transcript. Without a model, "enhance" returns the transcript as it was.
+
+Your text and your spoken instructions are processed on your server and are not written to its
+logs; the log records only that an edit happened and how long it took.
 
 ## 7. Speed and accuracy
 
