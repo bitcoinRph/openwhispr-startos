@@ -154,6 +154,12 @@ What changed:
 - **Whisper's automatic language detection no longer encodes the audio twice**
   ([source patch](./server/patches/0002-whisper-detect-language-once.patch)). Auto-detect now
   costs the same as a fixed language.
+- **Whisper's live text no longer stalls.** A live-text request is a few seconds of speech cut
+  off mid-sentence, and on some cuts Whisper retried its decoding up to five times: 4 to 10 s for
+  a request that normally takes 1 s, and no live text until it returned. Previews now get a single
+  pass. The first live text on one 62 s test recording went from 9 s to 2 s, and its longest
+  pause between updates from as much as 10 s to between 4 and 6 s. The final text still gets
+  every pass and has the same word errors.
 - **Memory and threads stay level.** Over a 20-minute session the 0.2.0 Parakeet engine grew from
   27 to 33 threads and from 734 MB to 928 MB. It now holds 9 threads and about 550 MB.
 - **The service says how fast it is.** The Speech-to-Text Engine health check shows the recent

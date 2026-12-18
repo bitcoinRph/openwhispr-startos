@@ -555,9 +555,21 @@ async function convertToWav(inputBuffer) {
 // own (none, or "auto") gets the configured one, and the audio context is
 // filled in when left out. Aborting `signal` drops the engine request, which
 // makes the engine stop computing for a client that has gone away.
-function inferenceRequest(wavBuffer, fields, signal) {
+//
+// A live-text preview is Whisper's hardest input: a few seconds of speech cut
+// off mid-sentence. When its first answer looks wrong to it, Whisper decodes
+// again at up to five higher temperatures. On 62 windows of 3 to 6 s cut from
+// a dictation, four took 4 to 10 s that way instead of 1 s, and the text they
+// came back with was no closer to what was said. Nothing is shown for a
+// preview until it returns, so previews get one decoding pass: the slowest of
+// the 62 then took 1.5 s and 57 texts were unchanged. Text the user keeps is
+// never a preview and still gets every pass.
+function inferenceRequest(wavBuffer, fields, signal, preview = false) {
   const form = { ...fields };
   if (!form.language || form.language.toLowerCase() === "auto") form.language = LANGUAGE;
+  if (preview && ENGINE === "whisper" && form.temperature_inc === undefined) {
+    form.temperature_inc = "0";
+  }
   if (form.audio_ctx === undefined) {
     const audioCtx = audioCtxFor(wavDurationSeconds(wavBuffer));
     if (audioCtx) form.audio_ctx = String(audioCtx);
@@ -679,7 +691,7 @@ async function runJob(job) {
     job.startedAt = Date.now();
     job.cpuBefore = engineCpuTimes();
     try {
-      return await inferenceRequest(job.wav, job.fields, job.abort.signal);
+      return await inferenceRequest(job.wav, job.fields, job.abort.signal, job.preview);
     } catch (err) {
       if (job.abort.signal.aborted) {
         throw new QueueError(job.displaced ? 503 : 499, job.displaced ? "displaced by a dictation" : "client went away");

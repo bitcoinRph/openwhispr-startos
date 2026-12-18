@@ -356,6 +356,33 @@ describe('engine settings', () => {
   })
 })
 
+describe('live-text previews', () => {
+  const PREVIEW = '/preview/v1/audio/transcriptions'
+  const FINAL = '/v1/audio/transcriptions'
+
+  test('Whisper decodes a preview once and a dictation with its retries', async () => {
+    const shim = await startShim('base')
+    try {
+      assert.equal((await shim.post(PREVIEW, {}, 2)).status, 200)
+      assert.equal(shim.lastFields().temperature_inc, '0')
+      assert.equal((await shim.post(FINAL, {}, 2)).status, 200)
+      assert.equal(shim.lastFields().temperature_inc, undefined)
+    } finally {
+      shim.stop()
+    }
+  })
+
+  test('Parakeet previews are sent as they are', async () => {
+    const shim = await startShim('parakeet-tdt-0.6b-v3-q4_k')
+    try {
+      assert.equal((await shim.post(PREVIEW, {}, 2)).status, 200)
+      assert.equal(shim.lastFields().temperature_inc, undefined)
+    } finally {
+      shim.stop()
+    }
+  })
+})
+
 describe('engine queue', () => {
   let shim
   before(async () => {

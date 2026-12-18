@@ -78,6 +78,13 @@ All transcription runs locally — audio never leaves the machine.
   audio context. [Patch 0002](./patches/0002-whisper-detect-language-once.patch) detects on the
   current request's window and keeps that pass. Auto now costs the same as a fixed language; it
   was 40–60% slower, and 2.7 times slower for a short clip that followed a long one.
+- **Live text gets one decoding pass (Whisper).** A preview is a few seconds of speech cut off
+  mid-sentence, and when Whisper distrusts its first answer it decodes again at up to five higher
+  temperatures. Of 62 windows of 3 to 6 s cut from a dictation, four took 4 to 10 s that way
+  instead of 1 s, and their text was no closer to what was said. The shim sends requests on
+  `/preview/...` with `temperature_inc=0`: the slowest of the 62 took 1.5 s and 57 texts were
+  unchanged. On a 62 s recording whose first live text used to take 9 s, it now takes 2 s.
+  Requests on the other routes are untouched, so the text the user keeps gets every pass.
 - **Warm start.** The engine transcribes a second of silence before `/health` reports ready, so
   the first real request does not pay for one-time allocations.
 - **Clean transcripts (Whisper, OpenAI route).** Whisper answers a clip with no speech with a label
