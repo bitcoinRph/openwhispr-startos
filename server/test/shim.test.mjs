@@ -527,6 +527,10 @@ const STOCK_CLEANUP = fs.existsSync(gatewaySource)
       .join('')
   : 'You are a transcript cleanup tool. Fix grammar. Return only the corrected transcript, nothing else.'
 
+// What gateway v17 adds to that prompt when the speaker chose a language to write in.
+const GATEWAY_WRITE_IN =
+  ' A "(Write in: X)" line may follow the transcript: the speaker chose to have the text written in X. Then write the whole output in X.'
+
 // A chat request as the gateway's callLLM sends it.
 const chat = (base, system, user, headers) =>
   fetch(`${base}/llm/v1/chat/completions`, {
@@ -630,6 +634,20 @@ describe('voice editing without a language model', () => {
     assert.equal(answer(reply), 'so um hello there')
   })
 
+  test('cleanup with "Write in" set hands back the dictation alone, never the line that asked', async () => {
+    for (const user of ['so um hello there\n(Write in: German)', 'so um hello there\n\n(Language: en)\n(Write in: German)']) {
+      const reply = await chat(shim.base, STOCK_CLEANUP + GATEWAY_WRITE_IN, user)
+      assert.equal(reply.status, 200)
+      assert.equal(answer(reply), 'so um hello there')
+    }
+  })
+
+  test('Polish has no answer without a model: the gateway reports it failed and leaves the text', async () => {
+    const reply = await chat(shim.base, 'You fix text that a user typed by hand on an iPhone keyboard.', '<instruction>Fix spelling.</instruction>\n<text>teh</text>')
+    assert.equal(reply.status, 503)
+    assert.equal(reply.body.error.type, 'no_model')
+  })
+
   test('anything else has no answer, and a body that is not JSON is refused', async () => {
     assert.equal((await chat(shim.base, 'Suggest 2-3 concise alternative phrasings.', 'Selected: hi')).status, 503)
     const bad = await fetch(`${shim.base}/llm/v1/chat/completions`, {
@@ -659,6 +677,9 @@ describe('voice editing with a language model', () => {
         const system = request.messages[0].content
         if (system.includes('FIND:')) return 'FIND: on Monday\nREPLACE: on Thursday'
         if (system.startsWith('You rewrite')) return 'Dear Sam, I look forward to seeing you on Monday.'
+        if (system.startsWith('You write dictated text in German')) return 'Also, hallo zusammen.\n\n(Write in: Deutsch)'
+        // A model that hands a selection back with the text around it.
+        if (system.startsWith('You fix text') && request.messages.at(-1).content.includes('<before>')) return 'Hi Sam,\nLet\'s meet on Monday.\nThanks, Jo'
         const said = request.messages.at(-1).content
         // A model that hands back the gateway prompt's own example, as small ones do.
         if (said.includes('pharmacy')) return 'Can you write me a quick email to Tom?'
@@ -722,6 +743,38 @@ describe('voice editing with a language model', () => {
     const editing = await editingHealth(shim)
     assert.equal(editing.cleaned, 1)
     assert.equal(editing.cleanupsDiscarded, 1)
+  })
+
+  // Gateway v17: the speaker chose the language their text is written in.
+  test('a cleanup with "Write in" is asked for as a translation, and the translation is passed on', async () => {
+    const reply = await chat(shim.base, STOCK_CLEANUP + GATEWAY_WRITE_IN, 'so um hello there\n\n(Language: en)\n(Write in: German)')
+    assert.equal(reply.status, 200)
+    assert.equal(reply.how, 'model-cleanup')
+    assert.equal(answer(reply), 'Also, hallo zusammen.')
+    const sent = model.requests.at(-1).request
+    assert.ok(sent.messages[0].content.startsWith('You write dictated text in German.'))
+    assert.ok(!sent.messages[0].content.includes('(Write in: X)'))
+    assert.equal(sent.messages.at(-1).content, '<transcript>\nso um hello there\n</transcript>\n\n(Language: en)')
+  })
+
+  test('Polish and the vocabulary judge reach the model as the gateway wrote them', async () => {
+    const polish = '<instruction>Fix spelling.</instruction>\n<text>i got teh report</text>\n\nReturn only the edited <text>.'
+    const whole = await chat(shim.base, 'You fix text that a user typed by hand on an iPhone keyboard.', polish)
+    assert.equal(answer(whole), 'something else')
+    assert.equal(model.requests.at(-1).request.messages.at(-1).content, polish)
+    assert.equal(model.requests.at(-1).request.messages[0].content, 'You fix text that a user typed by hand on an iPhone keyboard.')
+    assert.equal(model.requests.at(-1).request.model, 'llama3.2:3b')
+    assert.equal(model.requests.at(-1).authorization, 'Bearer secret-key')
+    // A selection: the request is still the gateway's, and what the model copied from around it is taken off.
+    const selection = '<instruction>Fix spelling.</instruction>\n<before>Hi Sam,\n</before>\n<text>lets meet on monday</text>\n<after>\nThanks, Jo</after>\n\nReturn only the edited <text>.'
+    const part = await chat(shim.base, 'You fix text that a user typed by hand on an iPhone keyboard.', selection)
+    assert.equal(part.status, 200)
+    assert.equal(answer(part), "Let's meet on Monday.")
+    assert.equal(model.requests.at(-1).request.messages.at(-1).content, selection)
+    const pairs = '{"language":"cs","pairs":[{"id":"p0","heard":"set in","typed":"Vsetín","count":2}]}'
+    await chat(shim.base, 'You decide whether a spelling fix a user made while dictating should be saved to their personal word list.', pairs)
+    assert.equal(model.requests.at(-1).request.messages.at(-1).content, pairs)
+    assert.equal(model.requests.at(-1).request.model, 'llama3.2:3b')
   })
 
   test('anything else is forwarded as the gateway wrote it, with the model name and key', async () => {

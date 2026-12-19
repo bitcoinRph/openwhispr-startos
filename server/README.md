@@ -111,9 +111,19 @@ at this route (bearer token as for the rest of the API), so the shim decides wha
   the dictation: if too few of the dictated words are kept in order, too many new ones appear, or a
   question no longer opens with its question word, the dictation is returned unchanged. With no
   model, cleanup returns the dictation unchanged.
-- **Anything else** (suggestions, note summaries, chat) is passed to the configured model as the
-  gateway wrote it, with the model name and API key filled in. With no model a note summary is the
-  note's first sentence, and the rest answer `503`.
+- **A cleanup with "Write in"** (gateway v17: the line `(Write in: <language>)` after the
+  dictation) is asked for as a faithful translation into that language. The line is taken off the
+  dictation first, so it is never typed. A translation keeps none of the dictated words, so the
+  answer is checked by length instead, as the gateway does: it is discarded when it is under a
+  quarter or over three times the size of the dictation. With no model the dictation is returned
+  as spoken.
+- **Polish** (gateway v17, known by its prompt's first sentence) goes to the configured model as
+  the gateway wrote it. When the text is a selection and the model hands it back with the text
+  around it, that copy is taken off; the gateway would otherwise fail the request, or pass a short
+  copy on.
+- **Anything else** (suggestions, note summaries, chat, the vocabulary judge) is passed to the
+  configured model as the gateway wrote it, with the model name and API key filled in. With no
+  model a note summary is the note's first sentence, and the rest answer `503`.
 
 The text and the spoken instruction are never logged. `GET /health` reports
 `editing: { model, modelReachable, problem, byRule, byModel, failed, cleaned, cleanupsDiscarded,

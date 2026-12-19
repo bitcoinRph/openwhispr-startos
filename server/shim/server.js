@@ -1210,13 +1210,16 @@ async function answerCleanup(cleanup, res) {
     try {
       content = JSON.parse(body).choices[0].message.content;
     } catch {}
-    const result = editor.cleanupAnswer(cleanup.transcript, content, cleanup.toned);
+    const result = editor.cleanupAnswer(cleanup.transcript, content, cleanup.toned, cleanup.writeIn);
+    const kind = cleanup.writeIn ? "cleanup (write in)" : "cleanup";
     if (result.how === "unchanged") {
       editing.cleanupsDiscarded++;
-      log(`cleanup discarded after ${Date.now() - started}ms: the model's answer did not keep the dictated words`);
+      log(
+        `${kind} discarded after ${Date.now() - started}ms: the model's answer ${cleanup.writeIn ? "was empty or not the length of what was said" : "did not keep the dictated words"}`,
+      );
     } else {
       editing.cleaned++;
-      log(`cleanup done by model in ${Date.now() - started}ms`);
+      log(`${kind} done by model in ${Date.now() - started}ms`);
     }
     sendChat(res, result.text, result.how);
   } catch (err) {
@@ -1268,6 +1271,55 @@ async function forwardChat(request, res) {
   }
 }
 
+// Polish (gateway v17): the gateway's request, unchanged, to the user's model.
+// When a selection comes back with the text around it copied in, the copy is
+// taken off, which the gateway would otherwise fail the whole request for.
+async function answerPolish(polish, request, res) {
+  const started = Date.now();
+  const gone = new AbortController();
+  res.on("close", () => {
+    if (!res.writableEnded) gone.abort();
+  });
+  try {
+    const upstream = await modelFetch(
+      "/chat/completions",
+      { method: "POST", body: JSON.stringify({ ...request, model: LLM_MODEL, stream: false }) },
+      gone.signal,
+      LLM_FORWARD_TIMEOUT_MS,
+    );
+    let body = await upstream.text();
+    const contentType = upstream.headers.get("content-type") || "application/json";
+    if (!upstream.ok) {
+      noteModel(problemForStatus(upstream.status), `answered ${upstream.status}: ${body.slice(0, 200)}`);
+      scheduleModelCheck(LLM_RECHECK_AFTER_FAILURE_MS);
+      sendBody(res, upstream.status, contentType, body);
+      return;
+    }
+    noteModel(null);
+    let trimmed = false;
+    try {
+      const reply = JSON.parse(body);
+      const message = reply.choices[0].message;
+      if (typeof message.content === "string" && reply.choices[0].finish_reason !== "length") {
+        const text = editor.polishAnswer(polish, message.content);
+        if (text !== message.content) {
+          message.content = text;
+          body = JSON.stringify(reply);
+          trimmed = true;
+        }
+      }
+    } catch {}
+    log(`polish answered by model in ${Date.now() - started}ms${trimmed ? " (the surrounding text it copied was taken off)" : ""}`);
+    sendBody(res, 200, contentType, body);
+  } catch (err) {
+    if (gone.signal.aborted) return;
+    const failure = modelErrorFrom(err);
+    noteModel(failure.problem, failure.message);
+    scheduleModelCheck(LLM_RECHECK_AFTER_FAILURE_MS);
+    sendChatError(res, 502, "model_unavailable", `the language model did not answer (${failure.problem})`);
+  }
+}
+
 async function handleChat(req, res) {
   let request;
   try {
@@ -1292,7 +1344,9 @@ async function handleChat(req, res) {
   }
   if (LLM_CONFIGURED) {
     const cleanup = editor.cleanupRequest(request, LLM_MODEL);
+    const polish = cleanup ? null : editor.polishRequest(system, user);
     if (cleanup) await answerCleanup(cleanup, res);
+    else if (polish) await answerPolish(polish, request, res);
     else await forwardChat(request, res);
     return;
   }

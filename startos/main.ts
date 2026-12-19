@@ -79,7 +79,7 @@ const editingHealth = async (
       return {
         result: 'success',
         message: i18n(
-          'Ready. Spoken corrections are applied at once, without an AI model: "change Monday to Tuesday", "delete the last sentence", or the words said again correctly. For instructions such as "make this more formal", add a model with the action Configure AI Editing and Cleanup.',
+          'Ready. Spoken corrections are applied at once, without an AI model: "change Monday to Tuesday", "delete the last sentence", or the words said again correctly. Instructions such as "make this more formal", and the app\'s Polish, AI chat, Write in and dictation cleanup, need a model: add one with the action Configure AI Editing and Cleanup.',
         ),
       }
     }
@@ -90,7 +90,7 @@ const editingHealth = async (
       return {
         result: 'success',
         message: i18n(
-          'Ready. Spoken corrections are applied at once; other instructions and dictation cleanup go to ${model}.',
+          'Ready. Spoken corrections are applied at once; other instructions, Polish, AI chat, Write in and dictation cleanup go to ${model}.',
           { model },
         ),
       }
@@ -236,6 +236,9 @@ export const main = sdk.setupMain(async ({ effects }) => {
       // The app's chat needs a real model. Without one the gateway would
       // offer chat and send it to the shim, which has no answer.
       gatewayEnv.CHAT_PROVIDER = 'off'
+      // The same for the vocabulary judge (gateway v17: which retyped words
+      // belong in My Words). Off, the app is told so and does not ask.
+      gatewayEnv.DICTION_VOCAB_JUDGE = '0'
     }
   } else if (llmConfigured) {
     // Voice editing switched off: the gateway talks to the model itself, as
