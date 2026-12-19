@@ -57,9 +57,9 @@ const dict = {
 
   // main.ts (voice editing health check)
   'Voice editing is not ready': 46,
-  'Ready. Spoken corrections are applied at once, without an AI model: "change Monday to Tuesday", "delete the last sentence", or the words said again correctly. For instructions such as "make this more formal", add a model with the action Configure AI Editing and Cleanup.': 47,
+  'Ready. Spoken corrections are applied at once, without an AI model: "change Monday to Tuesday", "delete the last sentence", or the words said again correctly. Instructions such as "make this more formal", and the app\'s Polish, AI chat, Write in and dictation cleanup, need a model: add one with the action Configure AI Editing and Cleanup.': 47,
   'Checking the AI model': 48,
-  'Ready. Spoken corrections are applied at once; other instructions and dictation cleanup go to ${model}.': 49,
+  'Ready. Spoken corrections are applied at once; other instructions, Polish, AI chat, Write in and dictation cleanup go to ${model}.': 49,
   'Spoken corrections still work; instructions that need the AI model, and dictation cleanup, do not.': 50,
   'The AI model server at ${address} refused the request: the API key is missing or wrong. Enter it with the action Configure AI Editing and Cleanup.': 51,
   'The address ${address} answers, but not as an OpenAI-compatible model server. Check the path: for Ollama it ends in /v1, for Open WebUI in /api.': 52,

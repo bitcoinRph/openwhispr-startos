@@ -134,6 +134,21 @@ custom words. A question you dictate stays a question: the model is told to clea
 answer it. If a cleanup comes back with a quarter of your words missing, it is discarded and you
 get the plain transcript. Without a model, "enhance" returns the transcript as it was.
 
+**Diction 17 features that use the same model.** With a model connected, these also work against
+your server; without one they do nothing:
+
+- **Polish**: one tap in the keyboard fixes spelling, grammar and punctuation in text you typed by
+  hand. It needs Diction 17 or later with **Full Access** allowed for the keyboard and **Writing
+  Tools** switched on. The app checks what your server can do when you open Writing Tools, and
+  again after an hour.
+- **Write in**: choose a language in the app and your dictation is written in it, whatever
+  language you spoke. The translation is done by your model, so its quality is your model's; if
+  the answer is not a plausible translation you get your words as you spoke them.
+- **AI chat** in the keyboard talks to your model.
+- **My Words suggestions**: the app asks the model which of your corrections are worth saving as
+  custom words. The gateway allows 15 seconds for this, so a small model on a slow machine may not
+  answer in time; nothing is lost, the suggestions simply do not appear.
+
 Your text and your spoken instructions are processed on your server and are not written to its
 logs; the log records only that an edit happened and how long it took.
 
