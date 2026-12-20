@@ -69,14 +69,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p "$HOME/.local/bin"
-          url="$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+          # A connection that stalls is given up after 20 s and tried again;
+          # without a limit curl waits 5 minutes and the job fails.
+          url="$(curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 60 \
+            -H "Authorization: Bearer $GH_TOKEN" \
             'https://api.github.com/repos/Start9Labs/start-technologies/releases?per_page=20' \
             | jq -r '[.[] | select(.tag_name | startswith("start-cli/")) | .assets[] | select(.name == "start-cli_x86_64-linux") | .browser_download_url][0] // empty')"
           if [ -z "$url" ]; then
             echo "Unable to find start-cli_x86_64-linux in Start9Labs/start-technologies start-cli releases" >&2
             exit 1
           fi
-          curl -fsSL "$url" -o "$HOME/.local/bin/start-cli"
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --max-time 300 \
+            "$url" -o "$HOME/.local/bin/start-cli"
           chmod +x "$HOME/.local/bin/start-cli"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
