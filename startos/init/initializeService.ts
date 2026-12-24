@@ -38,7 +38,11 @@ export const initializeService = sdk.setupOnInit(async (effects, kind) => {
           reason: i18n(
             'Switch to the Parakeet model for much faster dictation in English and 24 other European languages',
           ),
-          input: { kind: 'partial', value: { model: defaultModel } },
+          input: {
+            kind: 'partial',
+            accept: [{ model: defaultModel }],
+            set: { model: defaultModel },
+          },
         })
       }
       await storeJson.merge(effects, { parakeetOffered: true })

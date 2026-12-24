@@ -1,7 +1,7 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 import { sdk } from '../sdk'
 
-export const current = VersionInfo.of({
+export const v0_3_1_0 = VersionInfo.of({
   version: '0.3.1:0',
   releaseNotes: {
     en_US:
@@ -23,5 +23,26 @@ export const current = VersionInfo.of({
       }
     },
     down: IMPOSSIBLE,
+  },
+})
+
+export const current = VersionInfo.of({
+  version: '0.3.1:1',
+  releaseNotes: {
+    en_US:
+      'Package-only update: builds the package with StartOS SDK 5.0.1, which fixes published advisories in the SDK (zod and fast-xml-parser). Needs StartOS 0.4.3 or later. No change to transcription, models, settings or your API token.',
+    es_ES:
+      'Actualización solo del paquete: compila el paquete con el SDK 5.0.1 de StartOS, que corrige avisos publicados en el SDK (zod y fast-xml-parser). Requiere StartOS 0.4.3 o posterior. No cambian la transcripción, los modelos, los ajustes ni su token de API.',
+    de_DE:
+      'Reines Paket-Update: baut das Paket mit dem StartOS-SDK 5.0.1, das veröffentlichte Sicherheitshinweise im SDK (zod und fast-xml-parser) behebt. Benötigt StartOS 0.4.3 oder neuer. Transkription, Modelle, Einstellungen und Ihr API-Token bleiben unverändert.',
+    pl_PL:
+      'Aktualizacja tylko pakietu: buduje pakiet z SDK StartOS 5.0.1, które usuwa opublikowane luki w SDK (zod i fast-xml-parser). Wymaga StartOS 0.4.3 lub nowszego. Transkrypcja, modele, ustawienia i token API bez zmian.',
+    fr_FR:
+      'Mise à jour du paquet uniquement : construit le paquet avec le SDK StartOS 5.0.1, qui corrige des avis publiés dans le SDK (zod et fast-xml-parser). Nécessite StartOS 0.4.3 ou plus récent. La transcription, les modèles, les réglages et votre jeton d’API ne changent pas.',
+  },
+  migrations: {
+    // Packaging-only change: no data migration in either direction.
+    up: async () => {},
+    down: async () => {},
   },
 })
