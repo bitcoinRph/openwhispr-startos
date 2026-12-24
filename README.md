@@ -337,6 +337,8 @@ side was driven by scripts that send what the gateway's source says the app send
 Requirements: Docker, [start-cli](https://github.com/Start9Labs/start-technologies), npm, make, and a StartOS packaging workspace
 (see the [StartOS packaging environment setup](https://docs.start9.com/packaging/0.4.0.x/environment-setup.html)).
 
+The package uses `@start9labs/start-sdk` 5.0.1 (since 0.3.1:1), which supplies TypeScript, Prettier and ncc. It needs StartOS 0.4.3 or later.
+
 ```bash
 npm ci
 npm run check     # TypeScript check

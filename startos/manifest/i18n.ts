@@ -22,16 +22,3 @@ export const long = {
   fr_FR:
     'OpenWhispr STT Server transforme votre Start9 en moteur privé de reconnaissance vocale avec whisper.cpp. La transcription est locale avec des modèles Whisper ouverts — l’audio ne quitte jamais votre serveur. Utilisez-le depuis un iPhone via le clavier Diction (dictez dans Telegram, iMessage ou toute app), l’enregistreur web, les Raccourcis iOS ou tout client compatible OpenAI (dont OpenWhispr et Open WebUI). Le nettoyage IA optionnel utilise votre Ollama local.',
 }
-
-export const alertInstall = {
-  en_US:
-    'After installation, run the "Get API Credentials" action to retrieve your token. On first start, the service downloads the selected Whisper model (75 MB – 1.6 GB) — transcription is unavailable until the download completes.',
-  es_ES:
-    'Después de la instalación, ejecuta la acción "Get API Credentials" para obtener tu token. En el primer arranque, el servicio descarga el modelo Whisper seleccionado (75 MB – 1,6 GB); la transcripción no estará disponible hasta que finalice la descarga.',
-  de_DE:
-    'Führe nach der Installation die Aktion "Get API Credentials" aus, um deinen Token abzurufen. Beim ersten Start lädt der Dienst das ausgewählte Whisper-Modell herunter (75 MB – 1,6 GB) — die Transkription ist erst nach Abschluss des Downloads verfügbar.',
-  pl_PL:
-    'Po instalacji uruchom akcję "Get API Credentials", aby pobrać swój token. Przy pierwszym uruchomieniu usługa pobiera wybrany model Whisper (75 MB – 1,6 GB) — transkrypcja będzie niedostępna do zakończenia pobierania.',
-  fr_FR:
-    "Après l'installation, exécutez l'action « Get API Credentials » pour récupérer votre jeton. Au premier démarrage, le service télécharge le modèle Whisper sélectionné (75 Mo – 1,6 Go) — la transcription est indisponible jusqu'à la fin du téléchargement.",
-}

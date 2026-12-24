@@ -1,7 +1,7 @@
 import { FileHelper, z } from '@start9labs/start-sdk'
 import { sdk } from '../sdk'
 
-const shape = z.object({
+const shape = z.looseObject({
   token: z.string().optional().catch(undefined),
   model: z.string().optional().catch('small'),
   language: z.string().optional().catch('auto'),

@@ -26,17 +26,4 @@ export const manifest = setupManifest({
       arch: ['x86_64', 'aarch64'],
     },
   },
-  alerts: {
-    // No install alert: on StartOS the install alert pops a confirm dialog
-    // before the sideload upload begins. The first-start guidance (run "Get API
-    // Credentials"; the model downloads on first start) lives in instructions.md
-    // and the README instead, so tapping Install proceeds straight to upload.
-    install: null,
-    update: null,
-    uninstall: null,
-    restore: null,
-    start: null,
-    stop: null,
-  },
-  dependencies: {},
 })
