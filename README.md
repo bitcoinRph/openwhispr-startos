@@ -27,8 +27,9 @@ OpenWhispr desktop / Open WebUI ──REST──> :8081
   auto-download, and the mobile PWA recorder. The shim starts the engine that matches the selected
   model and does the per-request tuning described under [Performance](#performance). See
   [server/README.md](./server/README.md).
-- **`gateway`** — pinned [`ghcr.io/omachala/diction-gateway`](https://github.com/omachala/diction)
-  image (MIT). Speaks the Diction iOS keyboard's WebSocket streaming protocol and forwards audio to
+- **`gateway`** — the [Diction](https://github.com/omachala/diction) gateway (MIT), built from the
+  pinned `diction` submodule (tag v17.0, see [Notes](#building)), not from the amd64-only
+  `ghcr.io/omachala/diction-gateway` image. Speaks the Diction iOS keyboard's WebSocket streaming protocol and forwards audio to
   the local engine (`CUSTOM_BACKEND_URL=http://localhost:8081`, auth header held server-side).
   Its text features (voice editing, cleanup) ask an "LLM" for the result; from 0.3.0 that is the
   shim (`LLM_BASE_URL=http://localhost:8081/llm/v1`), which edits by rule and passes on to the
