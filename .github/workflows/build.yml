@@ -107,6 +107,10 @@ jobs:
       # Publish the arch's .s9pk to a GitHub Release (not subject to the artifact
       # storage quota). Both matrix jobs target the same tag; `create || true`
       # tolerates the create race, and the two jobs upload distinctly-named files.
+      # The tag carries the package revision (0.3.1:1 -> v0.3.1_1) and a file that
+      # is already published is never replaced: a StartOS registry records the
+      # signature of the exact bytes at the URL, so replacing them makes every
+      # install from that registry fail with "merkle root mismatch".
       - name: Publish .s9pk to GitHub Release
         if: github.event_name != 'pull_request'
         env:
@@ -116,9 +120,14 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            VERSION="$(start-cli s9pk inspect "$S9PK" manifest | jq -r .version | cut -d: -f1)"
+            VERSION="$(start-cli s9pk inspect "$S9PK" manifest | jq -r .version | tr ':' '_')"
             TAG="v${VERSION}"
           fi
           echo "Publishing $S9PK to release $TAG"
           gh release create "$TAG" --title "$TAG" --generate-notes 2>/dev/null || true
-          gh release upload "$TAG" "$S9PK" --clobber
+          PUBLISHED="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          if grep -qxF "$S9PK" <<<"$PUBLISHED"; then
+            echo "::notice::$S9PK is already published in $TAG and stays as it is. Raise the package revision to publish new bytes."
+            exit 0
+          fi
+          gh release upload "$TAG" "$S9PK"
